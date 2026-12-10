@@ -1015,7 +1015,9 @@ private struct ChildRow: View {
             Text(child.comm)
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
             Pill(text: child.role.label, color: roleColor)
-            Text("pid \(child.pid)")
+            // Verbatim: a pid is an identifier, not a quantity, and the localised
+            // form put a thousands separator in it ("pid 63.355").
+            Text(verbatim: "pid \(child.pid)")
                 .font(.system(size: 10, design: .monospaced))
                 .foregroundStyle(Theme.faint)
             Spacer()
