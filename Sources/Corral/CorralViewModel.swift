@@ -53,6 +53,12 @@ final class CorralViewModel: ObservableObject {
     private let inventory = AgentInventory(tokens: TokenLedger())
     private var timer: Timer?
 
+    /// What brig's sandboxes hold beyond their host processes: the guest's
+    /// processes, the account, the network. Read only while the window is
+    /// open; see `BrigMonitor`.
+    let brig = BrigMonitor()
+    private var brigChanges: AnyCancellable?
+
     init() {
         let defaults = UserDefaults.standard
         if let raw = defaults.string(forKey: Self.sortKey),
@@ -60,6 +66,11 @@ final class CorralViewModel: ObservableObject {
             sort = restored
         }
         sortReversed = defaults.bool(forKey: Self.reversedKey)
+        // A sandbox row reads the monitor's snapshot, so a new reading has to
+        // redraw the list as well as the Sandboxes tab.
+        brigChanges = brig.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
         refresh()
         // Two seconds is fast enough that the numbers feel live and slow
         // enough that scanning ~500 processes costs nothing noticeable.
@@ -92,6 +103,7 @@ final class CorralViewModel: ObservableObject {
         runningVersions = Set(groups.compactMap { $0.root.version })
         lastRefresh = inventory.lastRefresh
         recordTrends()
+        brig.tick()
         if let selection, !groups.contains(where: { $0.root.pid == selection }) {
             self.selection = nil
         }
@@ -317,6 +329,14 @@ final class CorralViewModel: ObservableObject {
         if let exec = root.executablePath { haystacks.append(exec) }
         if let tty = root.tty { haystacks.append(tty) }
         haystacks.append(root.arguments.joined(separator: " "))
+        if let tag = group.sandbox {
+            haystacks.append(contentsOf: ["sandbox", tag.name, tag.id, tag.agentName])
+            if let ip = tag.ip { haystacks.append(ip) }
+            if let email = sandbox(for: group)?.account?.email { haystacks.append(email) }
+            for process in sandbox(for: group)?.guest?.processes ?? [] {
+                haystacks.append(process.commandLine)
+            }
+        }
 
         for child in group.children {
             haystacks.append(child.comm)
@@ -349,12 +369,17 @@ final class CorralViewModel: ObservableObject {
     /// terminal has been silent for hours: a long build produces no output, and
     /// bulk-stopping it would throw away the work it is waiting for.
     var staleGroups: [AgentGroup] {
-        groups.filter { group in
-            let activity = groupActivity(for: group)
-            guard !activity.state.isBusy else { return false }
-            guard let idle = activity.idleFor else { return false }
-            return activity.idleIsMeasuredFromTerminal && idle >= Self.staleThreshold
-        }
+        groups.filter { Self.isReclaimable($0, activity: groupActivity(for: $0)) }
+    }
+
+    /// Whether Reclaim may include a group, given what it has been doing.
+    static func isReclaimable(_ group: AgentGroup, activity: GroupActivity) -> Bool {
+        // A sandbox is stopped through brig, one at a time and on purpose:
+        // signalling its VM would leave brig's records saying it runs.
+        guard group.sandbox == nil else { return false }
+        guard !activity.state.isBusy else { return false }
+        guard let idle = activity.idleFor else { return false }
+        return activity.idleIsMeasuredFromTerminal && idle >= staleThreshold
     }
 
     var reclaimableBytes: UInt64 {
@@ -374,6 +399,10 @@ final class CorralViewModel: ObservableObject {
     // ─ Actions ──────────────────────────────────────────────────────────────
 
     func stop(_ group: AgentGroup, force: Bool) {
+        if let tag = group.sandbox {
+            stopSandbox(tag)
+            return
+        }
         let outcome = Terminator.stop(group, method: force ? .force : .graceful)
         report(outcome, subject: label(for: group))
         refresh()
@@ -400,6 +429,30 @@ final class CorralViewModel: ObservableObject {
         refresh()
     }
 
+    /// A sandbox is stopped by asking brig, never by signalling its VM: brig
+    /// keeps its own record of what runs, and pulling the VM out from under it
+    /// leaves that record wrong. A VM hull runs without brig has no ref, and
+    /// Corral does not stop it at all.
+    func stopSandbox(_ tag: SandboxTag) {
+        guard let ref = tag.ref else {
+            banner = Banner(
+                kind: .warning,
+                text: "\(tag.id) was not started by brig, so brig cannot stop it"
+            )
+            return
+        }
+        brig.stop(ref: ref) { [weak self] ok, message in
+            self?.banner = Banner(kind: ok ? .success : .warning, text: message)
+            self?.refresh()
+        }
+    }
+
+    /// What brig's monitor knows about the sandbox a group is, if it is one.
+    func sandbox(for group: AgentGroup) -> BrigSandbox? {
+        guard let tag = group.sandbox else { return nil }
+        return brig.snapshot.sandbox(withId: tag.id)
+    }
+
     private func report(_ outcome: Terminator.Outcome, subject: String) {
         if outcome.isCompleteSuccess {
             banner = Banner(
@@ -418,11 +471,12 @@ final class CorralViewModel: ObservableObject {
 
     func label(for group: AgentGroup) -> String {
         if let project = group.root.projectName { return project }
+        if let tag = group.sandbox { return tag.name }
         return group.root.tool.displayName
     }
 
     func revealInFinder(_ group: AgentGroup) {
-        guard let path = group.root.workingDirectory else { return }
+        guard let path = group.root.workingDirectory ?? group.sandbox?.home else { return }
         NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: path)
     }
 
@@ -435,6 +489,13 @@ final class CorralViewModel: ObservableObject {
             "args: \(root.arguments.joined(separator: " "))",
         ]
         if let tty = root.tty { lines.append("tty:  \(tty)") }
+        if let tag = group.sandbox {
+            lines.append("sandbox: \(tag.name) (\(tag.id)) · \(tag.agentName) · \(tag.machineSummary)")
+            if let home = tag.home { lines.append("home: \(home)") }
+            if let account = sandbox(for: group)?.account, let email = account.email {
+                lines.append("account: \(email)" + (account.detail.map { " · \($0)" } ?? ""))
+            }
+        }
         for child in group.children {
             lines.append("  └ \(child.comm) (\(child.role.label)) pid \(child.pid)")
         }

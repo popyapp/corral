@@ -24,6 +24,10 @@ enum Tool: String, CaseIterable, Identifiable, Codable {
     /// Google's Antigravity IDE. Its agents run inside the app rather than as
     /// processes of their own.
     case antigravity
+    /// A brig sandbox: a microVM with an agent inside it. The row is the
+    /// machine — its VM, its network, the terminals attached to it — and the
+    /// agent's own processes are in the guest. See `Brig`.
+    case brig
 
     var id: String { rawValue }
 
@@ -40,6 +44,7 @@ enum Tool: String, CaseIterable, Identifiable, Codable {
         case .kiroCrew: return "Kiro Crew"
         case .kiro: return "Kiro"
         case .antigravity: return "Antigravity"
+        case .brig: return "brig"
         }
     }
 
@@ -54,6 +59,7 @@ enum Tool: String, CaseIterable, Identifiable, Codable {
         // One account, one pool of credits, whichever of the three spends it.
         case .kiroCLI, .kiroCrew, .kiro: return "Kiro"
         case .antigravity: return "Antigravity"
+        case .brig: return "brig"
         }
     }
 
@@ -70,6 +76,7 @@ enum Tool: String, CaseIterable, Identifiable, Codable {
         case .kiroCrew: return "person.3"
         case .kiro: return "hammer"
         case .antigravity: return "sparkles"
+        case .brig: return "shippingbox"
         }
     }
 
@@ -78,7 +85,7 @@ enum Tool: String, CaseIterable, Identifiable, Codable {
     var isProjectScoped: Bool {
         switch self {
         case .claudeCode, .codex, .cursorAgent, .kiroCLI: return true
-        case .claudeDesktop, .cursor, .copilot, .windsurf, .kiroCrew, .kiro, .antigravity:
+        case .claudeDesktop, .cursor, .copilot, .windsurf, .kiroCrew, .kiro, .antigravity, .brig:
             return false
         }
     }
@@ -103,6 +110,11 @@ enum ProcessRole: String, Codable {
     /// sleeping mid-task — which means a pile of forgotten agents is also a
     /// Mac that never sleeps. Worth calling out by name.
     case powerAssertion
+    /// A brig sandbox's network, `hull network-gateway`: one per sandbox.
+    case sandboxGateway
+    /// A terminal attached to a sandbox, `hull exec … -- claude`. The agent's
+    /// screen is written through it, which is what makes its idle time honest.
+    case sandboxSession
     case child
 
     var label: String {
@@ -115,6 +127,8 @@ enum ProcessRole: String, Codable {
         case .tooling: return "tooling"
         case .shell: return "shell"
         case .powerAssertion: return "keeps Mac awake"
+        case .sandboxGateway: return "network gateway"
+        case .sandboxSession: return "attached terminal"
         case .child: return "child"
         }
     }
@@ -129,6 +143,8 @@ enum ProcessRole: String, Codable {
         case .tooling: return "hammer"
         case .shell: return "chevron.right.square"
         case .powerAssertion: return "eye"
+        case .sandboxGateway: return "network"
+        case .sandboxSession: return "terminal"
         case .child: return "arrow.turn.down.right"
         }
     }
@@ -200,6 +216,9 @@ struct AgentProcess: Identifiable, Hashable {
 struct AgentGroup: Identifiable {
     let root: AgentProcess
     let children: [AgentProcess]
+    /// Set when the group is a brig sandbox rather than an agent on the Mac.
+    /// Its processes are the machine's; what runs inside is the guest's.
+    var sandbox: SandboxTag? = nil
 
     var id: pid_t { root.pid }
 

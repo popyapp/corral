@@ -57,8 +57,16 @@ final class AgentInventory {
     /// neither should write the ledger the app keeps.
     private let tokenLedger: TokenLedger?
 
-    init(tokens: TokenLedger? = nil) {
+    /// What each of brig's processes turned out to be, remembered for its life
+    /// the way `identityCache` remembers agents.
+    private var brigCache: [pid_t: (startTime: time_t, process: BrigHostProcess?)] = [:]
+
+    /// brig's own list of sessions: which ref a sandbox is, and its home.
+    private let brigRegistry: BrigRegistry
+
+    init(tokens: TokenLedger? = nil, brigRegistry: BrigRegistry = BrigRegistry()) {
         tokenLedger = tokens
+        self.brigRegistry = brigRegistry
     }
 
     private(set) var groups: [AgentGroup] = []
@@ -209,6 +217,10 @@ final class AgentInventory {
             built.append(AgentGroup(root: root, children: children.sorted { $0.pid < $1.pid }))
         }
 
+        built.append(contentsOf: sandboxGroups(
+            lights: lights, lightByPid: lightByPid, claimed: claimed, enrich: enrich
+        ))
+
         updateActivity(for: built, at: now)
         sessionIdCache = sessionIdCache.filter { liveProcesses.contains($0.key) }
         sessionActivities.refresh(built, sessionId: sessionId(for:), now: now)
@@ -245,6 +257,154 @@ final class AgentInventory {
             ))
         }
         tokenLedger.refresh(claims, alive: alive, now: now)
+    }
+
+    // ─ brig sandboxes ───────────────────────────────────────────────────────
+
+    /// One group per brig sandbox: its VM, with the network gateway and every
+    /// terminal attached to it under it.
+    ///
+    /// Recognised apart from the agents, because nothing about a sandbox is in
+    /// the process tree. The VM and the gateway are parented to launchd and
+    /// the attached terminal to your shell; what ties them together is the
+    /// sandbox each names in its arguments. Those are read once per process,
+    /// like an agent's, and only for executables called `hvi` or `hull`.
+    private func sandboxGroups(
+        lights: [ProcessScanner.Lightweight],
+        lightByPid: [pid_t: ProcessScanner.Lightweight],
+        claimed: Set<pid_t>,
+        enrich: (pid_t) -> ProcessScanner.Raw?
+    ) -> [AgentGroup] {
+        let me = getpid()
+        var found: [(light: ProcessScanner.Lightweight, process: BrigHostProcess)] = []
+        var seen = Set<pid_t>()
+        for light in lights {
+            guard let path = light.executablePath else { continue }
+            let name = (path as NSString).lastPathComponent
+            guard name == "hvi" || name == "hull" else { continue }
+            seen.insert(light.pid)
+            // Corral's own reading of a guest is a `hull exec` too; it is not
+            // a terminal anyone attached. And a `hull` an agent on the Mac ran
+            // is already that agent's child.
+            guard light.ppid != me, !claimed.contains(light.pid) else { continue }
+
+            let process: BrigHostProcess?
+            if let cached = brigCache[light.pid], cached.startTime == light.startTime {
+                process = cached.process
+            } else {
+                process = BrigHostProcess.identify(
+                    executableName: name,
+                    arguments: ProcessScanner.cachedArguments(of: light)
+                )
+                brigCache[light.pid] = (light.startTime, process)
+            }
+            if let process { found.append((light, process)) }
+        }
+        brigCache = brigCache.filter { seen.contains($0.key) }
+        guard !found.isEmpty else { return [] }
+
+        var groups: [AgentGroup] = []
+        let bySandbox = Dictionary(grouping: found, by: { $0.process.sandbox })
+        for (id, members) in bySandbox {
+            let ordered = members.sorted { rank($0.process) == rank($1.process)
+                ? $0.light.pid < $1.light.pid
+                : rank($0.process) < rank($1.process)
+            }
+            // The VM is the sandbox. Without one, what is left — a gateway or
+            // a terminal whose machine has gone — is still listed, because a
+            // leftover is what Corral is for.
+            guard let head = ordered.first, let headRaw = enrich(head.light.pid) else { continue }
+
+            var children: [AgentProcess] = []
+            var claimedHere: Set<pid_t> = [head.light.pid]
+            for member in ordered.dropFirst() {
+                guard let raw = enrich(member.light.pid) else { continue }
+                claimedHere.insert(member.light.pid)
+                children.append(makeProcess(raw, tool: .brig, role: role(of: member.process), version: nil))
+
+                // `brig run` that did not exec into `hull exec` stays as its
+                // parent, on the same terminal. It belongs here too.
+                if case .session = member.process.kind,
+                   let parent = lightByPid[member.light.ppid],
+                   parent.ppid != me,
+                   let parentPath = parent.executablePath,
+                   (parentPath as NSString).lastPathComponent == "brig",
+                   !claimed.contains(parent.pid), !claimedHere.contains(parent.pid),
+                   let parentRaw = enrich(parent.pid) {
+                    claimedHere.insert(parent.pid)
+                    children.append(makeProcess(parentRaw, tool: .brig, role: .helper, version: nil))
+                }
+            }
+
+            let entry = brigRegistry.entry(forSandbox: id)
+            let vm = head.process.kind == .vm ? head.process : nil
+            let home = entry?.home ?? vm?.shares.first { $0.tag == "share0" }?.path
+            let projects = (vm?.shares ?? []).map(\.path).filter { $0 != home }
+            let firstCommand: String? = members.lazy.compactMap { member -> String? in
+                if case .session(let command) = member.process.kind { return command.first }
+                return nil
+            }.first
+            let tag = SandboxTag(
+                id: id,
+                ref: entry?.ref,
+                agent: entry.map { Brig.agent(ofRef: $0.ref) } ?? firstCommand,
+                home: home,
+                projects: projects,
+                memoryMiB: vm?.memoryMiB,
+                cpus: vm?.cpus,
+                ip: vm?.ip,
+                vmMissing: vm == nil
+            )
+
+            // The terminal last written to stands for the sandbox's: that is
+            // where the agent inside draws its screen, so its idle time is as
+            // honest as any agent's on the Mac.
+            let attached = children
+                .filter { $0.role == .sandboxSession && $0.lastTerminalActivity != nil }
+                .max { $0.lastTerminalActivity! < $1.lastTerminalActivity! }
+            let footprint = ProcessScanner.usage(of: headRaw.pid)?.footprint ?? 0
+            let root = AgentProcess(
+                pid: headRaw.pid,
+                ppid: headRaw.ppid,
+                tool: .brig,
+                role: .agent,
+                comm: headRaw.comm,
+                executablePath: headRaw.executablePath,
+                arguments: headRaw.arguments,
+                workingDirectory: projects.first,
+                residentBytes: max(headRaw.residentBytes, footprint),
+                cpuSeconds: headRaw.cpuSeconds,
+                startedAt: headRaw.startedAt,
+                version: nil,
+                tty: attached?.tty ?? headRaw.tty,
+                lastTerminalActivity: attached?.lastTerminalActivity ?? headRaw.lastTerminalActivity
+            )
+            groups.append(AgentGroup(
+                root: root,
+                children: children.sorted { $0.pid < $1.pid },
+                sandbox: tag
+            ))
+        }
+        return groups
+    }
+
+    /// VM first, then the gateway, then terminals.
+    private func rank(_ process: BrigHostProcess) -> Int {
+        switch process.kind {
+        case .vm: return 0
+        case .gateway: return 1
+        case .session: return 2
+        }
+    }
+
+    private func role(of process: BrigHostProcess) -> ProcessRole {
+        switch process.kind {
+        // A second VM for one sandbox should not exist; if it does, it is
+        // listed rather than hidden.
+        case .vm: return .helper
+        case .gateway: return .sandboxGateway
+        case .session: return .sandboxSession
+        }
     }
 
     private func makeProcess(

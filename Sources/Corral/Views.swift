@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum Pane: String, CaseIterable, Identifiable {
-    case agents, usage, insights, disk
+    case agents, usage, insights, disk, sandboxes
 
     var id: String { rawValue }
 
@@ -12,6 +12,7 @@ enum Pane: String, CaseIterable, Identifiable {
         case .usage: return "Usage"
         case .insights: return "Insights"
         case .disk: return "On disk"
+        case .sandboxes: return "Sandboxes"
         }
     }
 
@@ -21,6 +22,7 @@ enum Pane: String, CaseIterable, Identifiable {
         case .usage: return "gauge.with.needle"
         case .insights: return "rosette"
         case .disk: return "internaldrive"
+        case .sandboxes: return "shippingbox"
         }
     }
 }
@@ -44,7 +46,7 @@ struct RootView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(maxWidth: 440)
+                .frame(maxWidth: 560)
                 .padding(.top, 11)
 
                 switch pane {
@@ -52,6 +54,7 @@ struct RootView: View {
                 case .usage: UsagePane()
                 case .insights: InsightsView()
                 case .disk: DiskView()
+                case .sandboxes: SandboxesView().environmentObject(model.brig)
                 }
             }
         }
@@ -62,9 +65,13 @@ struct RootView: View {
             // The one way to make this window again after it has been closed
             // and the app has left the Dock. See `AppState.openWindow`.
             AppState.shared.windowOpener = { openWindow(id: AppState.mainWindow) }
+            // brig's sandboxes are read in detail only while someone can see
+            // them; see `BrigMonitor`.
+            model.brig.watching = true
         }
+        .onDisappear { model.brig.watching = false }
         .onChange(of: model.runningVersions) { disk.runningVersions = $0 }
-        // Handed to the View menu, whose ⌘1–⌘4 turn the picker above.
+        // Handed to the View menu, whose ⌘1–⌘5 turn the picker above.
         .focusedSceneValue(\.pane, $pane)
     }
 }
@@ -79,7 +86,7 @@ extension FocusedValues {
     }
 }
 
-/// View ▸ Agents, Usage, Insights, On disk, on ⌘1–⌘4 in the picker's order,
+/// View ▸ Agents, Usage, Insights, On disk, Sandboxes, on ⌘1–⌘5 in the picker's order,
 /// as Safari and Xcode number their tabs. With the window closed or behind
 /// Settings there is no pane to turn, and the items are dimmed.
 struct PaneCommands: View {
@@ -340,7 +347,7 @@ private struct HeaderGraph: View {
     }
 }
 
-private struct BannerView: View {
+struct BannerView: View {
     @EnvironmentObject private var model: CorralViewModel
     let banner: CorralViewModel.Banner
 
@@ -593,6 +600,8 @@ private struct AgentRow: View {
     private var stateColor: Color { Theme.color(for: state) }
     private var accent: Color { Theme.accent(for: group.root.tool) }
     private var isExpanded: Bool { model.expanded.contains(group.root.pid) }
+    /// What brig's monitor knows about this row, when it is a sandbox.
+    private var sandbox: BrigSandbox? { model.sandbox(for: group) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -630,26 +639,55 @@ private struct AgentRow: View {
         }
         .onHover { hovering = $0 }
         .confirmationDialog(
-            "Stop \(model.label(for: group))?",
+            group.sandbox == nil
+                ? "Stop \(model.label(for: group))?"
+                : "Stop sandbox \(model.label(for: group))?",
             isPresented: $confirmingStop,
             titleVisibility: .visible
         ) {
-            Button("Quit") { model.stop(group, force: false) }
-            Button("Force Quit", role: .destructive) { model.stop(group, force: true) }
+            if group.sandbox != nil {
+                // One way only: brig's. See `CorralViewModel.stopSandbox`.
+                Button("Stop Sandbox") { model.stop(group, force: false) }
+                    .disabled(group.sandbox?.ref == nil)
+            } else {
+                Button("Quit") { model.stop(group, force: false) }
+                Button("Force Quit", role: .destructive) { model.stop(group, force: true) }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(stopMessage)
         }
         .contextMenu {
-            Button("Quit") { model.stop(group, force: false) }
-            Button("Force Quit") { model.stop(group, force: true) }
-            Divider()
-            Button("Reveal Project in Finder") { model.revealInFinder(group) }
-            Button("Copy Details") { model.copyDetails(group) }
+            if let tag = group.sandbox {
+                Button("Stop Sandbox") { model.stop(group, force: false) }
+                    .disabled(tag.ref == nil)
+                if let ref = tag.ref {
+                    Button("Open Shell in Terminal") { _ = model.brig.openShell(ref: ref) }
+                }
+                Divider()
+                Button("Reveal Home in Finder") { model.revealInFinder(group) }
+                    .disabled(tag.home == nil && group.root.workingDirectory == nil)
+                Button("Copy Details") { model.copyDetails(group) }
+            } else {
+                Button("Quit") { model.stop(group, force: false) }
+                Button("Force Quit") { model.stop(group, force: true) }
+                Divider()
+                Button("Reveal Project in Finder") { model.revealInFinder(group) }
+                Button("Copy Details") { model.copyDetails(group) }
+            }
         }
     }
 
     private var stopMessage: String {
+        if let tag = group.sandbox {
+            guard let ref = tag.ref else {
+                return "brig did not start this VM, so brig cannot stop it, and Corral "
+                    + "will not pull a VM out from under the runtime that runs it."
+            }
+            return "Runs \u{201C}brig stop \(ref)\u{201D}: the VM shuts down, freeing "
+                + "\(group.totalResidentBytes.byteString), and \(tag.agentName) inside it ends "
+                + "with it. The sandbox and its home are kept."
+        }
         let childCount = group.children.count
         let children = childCount == 0
             ? ""
@@ -668,13 +706,18 @@ private struct AgentRow: View {
             // mistake part of the target that opens the details.
             Button(action: toggleDetails) {
                 HStack(spacing: 12) {
-                    ToolGlyph(
-                        tool: group.root.tool,
-                        executablePath: group.root.executablePath,
-                        terminal: group.root.tty != nil,
-                        size: 18
-                    )
-                    .frame(width: 22)
+                    if let tag = group.sandbox {
+                        SandboxGlyph(agentTool: tag.agentTool, size: 18)
+                            .frame(width: 22)
+                    } else {
+                        ToolGlyph(
+                            tool: group.root.tool,
+                            executablePath: group.root.executablePath,
+                            terminal: group.root.tty != nil,
+                            size: 18
+                        )
+                        .frame(width: 22)
+                    }
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 7) {
@@ -688,13 +731,41 @@ private struct AgentRow: View {
                                 Pill(text: "no project", color: Theme.faint)
                             }
                             Pill(text: group.root.title, color: accent)
+                            if let tag = group.sandbox {
+                                Pill(
+                                    text: tag.agentName,
+                                    color: tag.agentTool.map(Theme.accent(for:)) ?? Theme.subtle
+                                )
+                                if tag.vmMissing {
+                                    Pill(text: "VM gone", color: Theme.Severity.stale.color)
+                                }
+                            }
                         }
                         HStack(spacing: 6) {
-                            Text(group.root.displayPath ?? group.root.executablePath ?? "—")
+                            Text(pathLine)
                                 .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundStyle(Theme.faint)
                                 .lineLimit(1)
                                 .truncationMode(.head)
+                        }
+
+                        // For a sandbox, who the agent inside is signed in as —
+                        // its own home, so often not the account on the Mac.
+                        if let account = sandbox?.account {
+                            HStack(spacing: 5) {
+                                Text("ACCOUNT")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(Theme.faint)
+                                Text(account.email ?? account.displayName ?? "signed in")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(Theme.faint)
+                                    .lineLimit(1)
+                                if let detail = account.detail {
+                                    Text(detail)
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(Theme.faint)
+                                }
+                            }
                         }
 
                         // The last thing the agent said or did, from the log the tool
@@ -773,7 +844,22 @@ private struct AgentRow: View {
         }
     }
 
+    /// The second line: where the agent works, or for a sandbox what the
+    /// machine is.
+    private var pathLine: String {
+        if let tag = group.sandbox {
+            let place = group.root.displayPath
+                ?? tag.home.map { $0.hasPrefix(NSHomeDirectory()) ? "~" + $0.dropFirst(NSHomeDirectory().count) : $0 }
+            return [tag.machineSummary, place].compactMap { $0 }.joined(separator: " · ")
+        }
+        return group.root.displayPath ?? group.root.executablePath ?? "—"
+    }
+
     private var stopHelp: String {
+        if let tag = group.sandbox {
+            return tag.ref.map { "Stop this sandbox with brig stop \($0)" }
+                ?? "brig did not start this VM, so Corral does not stop it"
+        }
         let count = group.children.count
         guard count > 0 else { return "Stop this agent" }
         return "Stop this agent and the \(count) process\(count == 1 ? "" : "es") "
@@ -908,6 +994,10 @@ private struct AgentRow: View {
                 return "Using \(String(format: "%.0f%%", activity.root.cpuLoad * 100)) "
                     + "of one core right now."
             }
+            if group.sandbox != nil {
+                return "Writing to \(group.root.tty ?? "its terminal") right now — the "
+                    + "terminal attached to the sandbox, where the agent inside draws its screen."
+            }
             return "Writing to \(group.root.tty ?? "its terminal") right now — "
                 + "streaming a reply, or animating its thinking indicator."
         case .waiting:
@@ -937,6 +1027,14 @@ private struct DetailPanel: View {
     let group: AgentGroup
 
     var body: some View {
+        if let tag = group.sandbox {
+            SandboxDetail(group: group, tag: tag)
+        } else {
+            agentDetail
+        }
+    }
+
+    private var agentDetail: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 26) {
                 field("PID", "\(group.root.pid)")
@@ -1048,7 +1146,7 @@ private struct EmptyState: View {
                 .foregroundStyle(Theme.Severity.active.color)
             Text("Nothing running")
                 .font(.system(size: 15, weight: .medium))
-            Text("No Claude, Codex, Cursor, Kiro or Antigravity processes are using your machine.")
+            Text("No Claude, Codex, Cursor, Kiro or Antigravity processes, and no brig sandboxes, are using your machine.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(Theme.faint)
             Spacer()

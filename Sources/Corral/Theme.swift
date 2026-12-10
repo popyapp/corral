@@ -25,6 +25,8 @@ enum Theme {
             return Color(red: 0.58, green: 0.36, blue: 0.94)   // violet
         case .antigravity:
             return Color(red: 0.25, green: 0.62, blue: 0.96)   // sky blue
+        case .brig:
+            return Color(red: 0.40, green: 0.49, blue: 0.66)   // slate, a hull's steel
         }
     }
 
