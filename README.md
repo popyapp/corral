@@ -92,7 +92,8 @@ idle, what it spawned, and what it is costing you.
   whole group, or by project name. Each order has an obvious direction, so
   picking one applies it; picking the same one again reverses it. Remembered
   between launches.
-- **Tabs.** ⌘1 Agents, ⌘2 Usage, ⌘3 Insights, ⌘4 On disk — also under View.
+- **Tabs.** ⌘1 Agents, ⌘2 Usage, ⌘3 Insights, ⌘4 On disk, ⌘5 Sandboxes —
+  also under View.
 - **Search.** ⌘F in either pane. An agent matches on its project, path, tool,
   version, pid, terminal, command line — and on what it spawned, so searching
   for an MCP server finds the agent running it.
@@ -103,10 +104,15 @@ idle, what it spawned, and what it is costing you.
   transcripts and the git history next to them, and turns your habits —
   planning first, testing before trusting, steering, running agents side by
   side — into badges, with a card you can share. See [Insights](#insights).
+- **Agents in sandboxes.** An agent run under [brig](https://brig.sh) lives in
+  a microVM, where the Mac's process table cannot see it. Corral lists each
+  sandbox as a row — its VM, its network, the terminal attached to it — with
+  who the agent inside is signed in as, and what is running in the guest. A
+  Sandboxes tab has the rest. See [Sandboxes](#sandboxes).
 
 Supported: **Claude Code**, **Claude** (desktop), **Codex**, **Cursor** and its
-CLI agent, **Windsurf**, **Kiro CLI**, **Kiro Crew**, **Kiro** (the IDE) and
-**Antigravity**.
+CLI agent, **Windsurf**, **Kiro CLI**, **Kiro Crew**, **Kiro** (the IDE),
+**Antigravity**, and any of them running in a **brig** sandbox.
 
 ## What the colours mean
 
@@ -451,6 +457,64 @@ Three groups, because "reclaimable" is not one thing:
 A version that is currently running is never offered, whatever its number says.
 Everything goes to the Trash, never `unlink`.
 
+## Sandboxes
+
+[brig](https://brig.sh) runs a coding agent in a Linux microVM of its own, through
+a runtime called hull. On the Mac that leaves three processes, none of which says
+`claude` anywhere Activity Monitor looks:
+
+```
+  hvi boot … --sandbox-id brig-claude-code            the VM
+  hull network-gateway --socket …/sandbox-brig-claude-code.sock   its network
+  hull exec -t … brig-claude-code -- claude           your terminal, attached
+```
+
+Corral puts them back together. Each names its sandbox in its arguments, so a
+running sandbox is one row in the Agents list, named by its ref — the name every
+`brig` command takes — with the agent inside on a pill, the machine (`microVM ·
+4 vCPU · 4 GB · 198.18.1.2`) underneath, and the account the agent is signed in
+to below that. Its memory is the VM's **footprint**, which is what Activity
+Monitor shows: guest memory lives there and barely registers as resident size.
+Its idle time comes from the attached terminal, the same honest clock every other
+CLI agent gets, because that is where the agent inside draws its screen.
+
+Open the row, or the **Sandboxes** tab (⌘5), for what only brig and the guest
+can say:
+
+- **Signed in as.** A sandbox has a home of its own, so the agent in it signs in
+  on its own, and often as someone else. Corral reads the names (email,
+  organisation, plan) from the agent's config in that home, which is a folder on
+  your Mac, and says when it is not the account Claude Code on the Mac uses.
+- **Inside the sandbox.** The guest's processes (the agent, its MCP servers, the
+  build it started) with their memory, CPU and age, and the session file Claude
+  Code keeps for each one. Guest pids belong to another kernel. Corral lists
+  them and never signals one.
+- **Machine, image, network.** vCPUs and RAM, the guest kernel and load, the
+  image it booted, whether its network is isolated, whether the way out is
+  filtered, the ports it publishes.
+- **Policies and credentials.** What is bound, and which secrets the run is
+  handed, by name. Corral never opens a secret; it asks `brig plan`, which does
+  not either.
+- **brig on this Mac.** Versions, the image store, `brig doctor`'s findings,
+  and the agents you can run.
+
+From there: **Open Shell** (`brig sh <ref>` in Terminal), **Follow Log**,
+**Reveal Home**, and **Stop**, which is `brig stop <ref>`. A sandbox is stopped
+through brig and nothing else. Signalling the VM would leave brig's records
+saying it still runs, so there is no Force Quit, and **Reclaim never includes a
+sandbox** however long it has been quiet.
+
+How it is read: the row needs no subprocess, only the process table and brig's
+own `~/.brig/sessions.json`, so `corral --list` shows sandboxes too. The tab adds
+brig's read-only verbs (`ls`, `plan`, `network ls`, `agent ls`, `doctor`, all
+`--json`) every 15 seconds, and one read-only `ps` in each running guest every 5,
+**only while the window is open**. They run with `DO_NOT_TRACK=1`, which brig
+and hull honour for that one call without writing anything down, so if you have
+turned brig's telemetry on, Corral's polling is not counted as you using brig.
+
+Without brig installed, the tab says what it is and links to
+[brig.sh](https://brig.sh).
+
 ## Install
 
 Download the latest `Corral-<version>.dmg` from the
@@ -588,6 +652,8 @@ Corral --bench          # how much a refresh costs
   nobody to talk to — which is exactly the mess this app exists to clean up.
 - Corral refuses to signal anything that isn't yours, and never signals `launchd`
   or itself.
+- A brig sandbox is stopped with `brig stop`, never with a signal, and is never
+  part of Reclaim. See [Sandboxes](#sandboxes).
 
 ## Privacy and permissions
 
@@ -621,7 +687,8 @@ Nothing leaves your machine, with two exceptions you have to turn on yourself:
   nothing about you in the request. A downloaded build asks before the first
   check; see [Updates](#updates).
 
-Every other line of the app is file reads.
+Every other line of the app is file reads, and, for [brig sandboxes](#sandboxes)
+while the window is open, brig's own read-only commands on this Mac.
 
 Sharing an Insights card is something you do, not something Corral does: Post
 on X and Post on LinkedIn open the network's compose page in your browser with

@@ -218,6 +218,17 @@ enum CodexAccount {
         return plan
     }
 
+    /// The `email` claim out of the same token — who a sandbox's Codex is
+    /// signed in as. Same rules as the plan: decoded, copied, dropped.
+    static func email(inIdentityToken token: String) -> String? {
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3, let payload = base64URLDecode(String(parts[1])),
+              let claims = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
+              let email = claims["email"] as? String, !email.isEmpty
+        else { return nil }
+        return email
+    }
+
     /// JWTs use the URL-safe alphabet and drop the padding; Foundation wants
     /// the standard one, padded.
     private static func base64URLDecode(_ text: String) -> Data? {

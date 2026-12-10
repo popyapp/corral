@@ -60,6 +60,9 @@ enum ToolIcon {
         case .kiroCrew: return ["KiroCrew", "Kiro Crew", "Kiro"]
         case .kiro: return ["Kiro"]
         case .antigravity: return ["Antigravity", "Antigravity IDE"]
+        // brig is a command-line tool with no app to borrow a picture from;
+        // a sandbox row draws the agent inside it instead.
+        case .brig: return []
         }
     }
 

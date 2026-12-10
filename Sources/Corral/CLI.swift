@@ -196,8 +196,17 @@ enum CLI {
                     : "quiet \(idle.durationString) (since Corral opened)"
             }
 
-            print("  \(root.title)  ·  pid \(root.pid)")
-            print("    project   \(root.displayPath ?? "—")")
+            if let tag = group.sandbox {
+                // A sandbox is named by its ref, which is what every brig
+                // command takes; its pid is the VM's.
+                print("  brig sandbox \(tag.name)  ·  \(tag.agentName)  ·  VM pid \(root.pid)")
+                print("    machine   \(tag.machineSummary)")
+                if let home = tag.home { print("    home      \(home)") }
+                for project in tag.projects { print("    project   \(project)") }
+            } else {
+                print("  \(root.title)  ·  pid \(root.pid)")
+                print("    project   \(root.displayPath ?? "—")")
+            }
             print("    up        \(root.uptime.durationString)"
                 + "    cpu \(root.cpuSeconds.cpuTimeString)"
                 + "    mem \(group.totalResidentBytes.byteString)"
@@ -288,6 +297,20 @@ enum CLI {
         // The window badges terminal agents with a $; a script reading this
         // should be able to tell the same ones apart.
         if let tty = root.tty { dict["tty"] = tty }
+        if let tag = group.sandbox {
+            var sandbox: [String: Any] = [
+                "instance": tag.id,
+                "agent": tag.agent ?? NSNull(),
+                "ref": tag.ref ?? NSNull(),
+                "vm_running": !tag.vmMissing,
+                "projects": tag.projects,
+            ]
+            if let home = tag.home { sandbox["home"] = home }
+            if let cpus = tag.cpus { sandbox["cpus"] = cpus }
+            if let memory = tag.memoryMiB { sandbox["memory_mib"] = memory }
+            if let ip = tag.ip { sandbox["ip"] = ip }
+            dict["sandbox"] = sandbox
+        }
         if let idle = group_.idleFor { dict["idle_seconds"] = Int(idle) }
         if let child = group_.busiestChild, child.load >= GroupActivity.childBusyThreshold {
             dict["waiting_on"] = ["role": child.role.rawValue, "cpu_load": child.load]

@@ -367,6 +367,11 @@ enum ProcessScanner {
     struct Usage {
         let resident: UInt64
         let cpuSeconds: Double
+        /// What the process costs the machine, as Activity Monitor's Memory
+        /// column counts it. For an agent it tracks the resident size; for a
+        /// VM it is the only honest figure, because guest memory is wired to
+        /// the process without ever being counted as resident.
+        var footprint: UInt64 = 0
     }
 
     static func usage(of pid: pid_t) -> Usage? {
@@ -379,7 +384,11 @@ enum ProcessScanner {
         guard result == 0 else { return nil }
 
         let cpuNanos = Double(info.ri_user_time &+ info.ri_system_time)
-        return Usage(resident: info.ri_resident_size, cpuSeconds: cpuNanos / 1e9)
+        return Usage(
+            resident: info.ri_resident_size,
+            cpuSeconds: cpuNanos / 1e9,
+            footprint: info.ri_phys_footprint
+        )
     }
 
     /// When a process actually started, in wall-clock time.
