@@ -106,12 +106,13 @@ struct CommandsView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(Color.accentColor)
             }
-            Spacer(minLength: 8)
-            if history.results.count >= CommandHistoryModel.pageSize {
-                Text("newest \(CommandHistoryModel.pageSize) shown — search to go further back")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(Theme.faint)
-            }
+            Spacer(minLength: 12)
+            // In the room the filters leave, so it always shows what they
+            // chose — and stays out of the way of the list under it.
+            CommandTimelineCard()
+                .frame(minWidth: 180, maxWidth: 520)
+                .frame(height: 56)
+                .layoutPriority(-1)
         }
         .font(.system(size: 11.5))
         .padding(.horizontal, 18)
@@ -179,6 +180,14 @@ struct CommandsView: View {
                                 .padding(.bottom, 4)
                                 .background(Theme.windowBackground)
                         }
+                    }
+                    if history.results.count >= CommandHistoryModel.pageSize {
+                        Text("The newest \(CommandHistoryModel.pageSize) are shown. Search, or pick a "
+                            + "project, to go further back.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.faint)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 10)
                     }
                 }
                 .padding(.horizontal, 14)

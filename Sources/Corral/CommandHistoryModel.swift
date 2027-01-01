@@ -40,6 +40,18 @@ final class CommandHistoryModel: ObservableObject {
     @Published var tool: Tool? { didSet { if tool != oldValue { scheduleSearch() } } }
     @Published var failedOnly = false { didSet { if failedOnly != oldValue { scheduleSearch() } } }
 
+    nonisolated static let timelineRangeKey = "commandTimelineRange"
+    /// How far back the chart above the list looks. Remembered.
+    @Published var timelineRange: CommandTimeline.Range {
+        didSet {
+            guard timelineRange != oldValue else { return }
+            UserDefaults.standard.set(timelineRange.rawValue, forKey: Self.timelineRangeKey)
+            search()
+        }
+    }
+    /// The filtered commands over that range, five minutes a column.
+    @Published private(set) var timeline: CommandTimeline?
+
     @Published private(set) var results: [CommandRecord] = []
     @Published private(set) var total = 0
     @Published private(set) var oldest: Date?
@@ -73,6 +85,8 @@ final class CommandHistoryModel: ObservableObject {
     private init() {
         isEnabled = Self.isEnabledInDefaults
         retentionDays = Self.retention()
+        timelineRange = UserDefaults.standard.string(forKey: Self.timelineRangeKey)
+            .flatMap(CommandTimeline.Range.init(rawValue:)) ?? .sixHours
     }
 
     /// At launch.
@@ -129,7 +143,10 @@ final class CommandHistoryModel: ObservableObject {
                 model.ingestRunning = false
                 model.importing = nil
                 model.storeFailed = failed
-                if added > 0 || model.total == 0 { model.search() }
+                // The chart's right edge is the clock's, so a quiet spell still
+                // moves it along once the current five minutes are over.
+                let behind = model.timeline.map { $0.end <= Date() } ?? true
+                if added > 0 || model.total == 0 || behind { model.search() }
             }
         }
     }
@@ -150,9 +167,12 @@ final class CommandHistoryModel: ObservableObject {
         let q = CommandQuery(
             text: query, project: project, tool: tool, failedOnly: failedOnly, limit: Self.pageSize
         )
+        let range = timelineRange
+        let windowStart = CommandTimeline.window(range)
         searching = true
         connections.read { store in
             let found = store?.search(q) ?? []
+            let timeline = store?.timeline(q, from: windowStart, slices: range.slices)
             let total = store?.count() ?? 0
             let oldest = store?.oldest()
             let projects = store?.projects() ?? []
@@ -161,6 +181,7 @@ final class CommandHistoryModel: ObservableObject {
                 let model = CommandHistoryModel.shared
                 guard generation == model.searchGeneration else { return }
                 model.results = found
+                model.timeline = timeline
                 model.total = total
                 model.oldest = oldest
                 model.projects = projects

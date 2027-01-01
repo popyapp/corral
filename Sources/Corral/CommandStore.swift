@@ -289,6 +289,101 @@ final class CommandStore {
     // ─ Reading ──────────────────────────────────────────────────────────────
 
     func search(_ q: CommandQuery) -> [CommandRecord] {
+        let filter = filter(for: q)
+        let sql = """
+            SELECT call, tool, session, subagent, project, cwd, branch, started, ended,
+                   command, summary, outcome, exit_code
+            FROM commands \(filter.sql) ORDER BY started DESC, id DESC LIMIT ?
+            """
+        var found: [CommandRecord] = []
+        prepare(sql) { statement in
+            var index = bind(filter, to: statement)
+            sqlite3_bind_int(statement, index, Int32(max(1, q.limit)))
+            index += 1
+            while sqlite3_step(statement) == SQLITE_ROW {
+                if let record = record(statement) { found.append(record) }
+            }
+        }
+        return found
+    }
+
+    /// The commands matching `q` over `slices` five-minute slices from
+    /// `start`, and the ones among them that ran long enough to draw as a
+    /// line: what the chart above the list shows.
+    ///
+    /// `q.since` and `q.limit` are the list's and play no part here; the
+    /// window is the chart's own.
+    func timeline(
+        _ q: CommandQuery,
+        from start: Date,
+        slices: Int,
+        slice: TimeInterval = CommandTimeline.slice,
+        minimumSpan: TimeInterval = CommandTimeline.minimumSpan,
+        spanLimit: Int = 150
+    ) -> CommandTimeline {
+        var q = q
+        q.since = nil
+        var timeline = CommandTimeline(start: start, slice: slice, slices: slices)
+        guard slices > 0 else { return timeline }
+        let from = start.timeIntervalSince1970
+        let to = timeline.end.timeIntervalSince1970
+
+        // Numbers the code chose, written into the statement; only the
+        // filter's words are bound.
+        let filter = filter(for: q)
+        let window = filter.sql.isEmpty ? "WHERE" : filter.sql + " AND"
+        let failed = "\(CommandRecord.Outcome.failed.rawValue), \(CommandRecord.Outcome.interrupted.rawValue)"
+        prepare("""
+            SELECT CAST((started - \(from)) / \(slice) AS INTEGER) AS slot, COUNT(*),
+                   SUM(outcome IN (\(failed)))
+            FROM commands \(window) started >= \(from) AND started < \(to)
+            GROUP BY slot
+            """) { statement in
+            bind(filter, to: statement)
+            while sqlite3_step(statement) == SQLITE_ROW {
+                let slot = Int(sqlite3_column_int64(statement, 0))
+                guard timeline.counts.indices.contains(slot) else { continue }
+                timeline.counts[slot] = Int(sqlite3_column_int64(statement, 1))
+                timeline.failed[slot] = Int(sqlite3_column_int64(statement, 2))
+            }
+        }
+
+        // How long a command ran is known once its result is in. A command
+        // sent to the background has an end that is only when it was sent
+        // there, and one still waiting has none, so neither is drawn. The
+        // lower bound on `started` keeps this on the index: a command that
+        // began a week before the window and ran into it is not worth a scan.
+        prepare("""
+            SELECT call, started, ended, outcome, command
+            FROM commands \(window) ended IS NOT NULL
+              AND outcome != \(CommandRecord.Outcome.background.rawValue)
+              AND ended - started >= \(minimumSpan)
+              AND started >= \(from - 7 * 86_400) AND started < \(to) AND ended > \(from)
+            ORDER BY ended - started DESC LIMIT \(max(0, spanLimit))
+            """) { statement in
+            bind(filter, to: statement)
+            while sqlite3_step(statement) == SQLITE_ROW {
+                guard let call = text(statement, 0), let command = text(statement, 4) else { continue }
+                timeline.spans.append(CommandTimeline.Span(
+                    call: call,
+                    started: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
+                    ended: Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)),
+                    outcome: CommandRecord.Outcome(rawValue: Int(sqlite3_column_int(statement, 3))) ?? .unknown,
+                    command: command
+                ))
+            }
+        }
+        return timeline
+    }
+
+    /// The WHERE clause for a query's filters, and the words it binds.
+    private struct Filter {
+        var sql: String
+        var strings: [String]
+        var since: Date?
+    }
+
+    private func filter(for q: CommandQuery) -> Filter {
         var clauses: [String] = []
         var strings: [String] = []
         for word in q.words {
@@ -310,29 +405,27 @@ final class CommandStore {
             clauses.append("outcome IN (\(CommandRecord.Outcome.failed.rawValue), \(CommandRecord.Outcome.interrupted.rawValue))")
         }
         if q.since != nil { clauses.append("started >= ?") }
-        let filter = clauses.isEmpty ? "" : "WHERE " + clauses.joined(separator: " AND ")
-        let sql = """
-            SELECT call, tool, session, subagent, project, cwd, branch, started, ended,
-                   command, summary, outcome, exit_code
-            FROM commands \(filter) ORDER BY started DESC, id DESC LIMIT ?
-            """
-        var found: [CommandRecord] = []
-        prepare(sql) { statement in
-            var index: Int32 = 1
-            for value in strings {
-                bind(statement, index, value)
-                index += 1
-            }
-            if let since = q.since {
-                sqlite3_bind_double(statement, index, since.timeIntervalSince1970)
-                index += 1
-            }
-            sqlite3_bind_int(statement, index, Int32(max(1, q.limit)))
-            while sqlite3_step(statement) == SQLITE_ROW {
-                if let record = record(statement) { found.append(record) }
-            }
+        return Filter(
+            sql: clauses.isEmpty ? "" : "WHERE " + clauses.joined(separator: " AND "),
+            strings: strings,
+            since: q.since
+        )
+    }
+
+    /// Binds a filter's values from the first parameter on, and returns the
+    /// index of the next one.
+    @discardableResult
+    private func bind(_ filter: Filter, to statement: OpaquePointer) -> Int32 {
+        var index: Int32 = 1
+        for value in filter.strings {
+            bind(statement, index, value)
+            index += 1
         }
-        return found
+        if let since = filter.since {
+            sqlite3_bind_double(statement, index, since.timeIntervalSince1970)
+            index += 1
+        }
+        return index
     }
 
     private func record(_ row: OpaquePointer) -> CommandRecord? {

@@ -695,7 +695,7 @@ Corral --commands --project heroshot --failed --json    # what failed there
     children  4 — node (MCP server, pid 5800), node (MCP server, pid 5801), …
 
   Claude Code 2.1.332  ·  pid 4656
-    project   /Volumes/webroot/github/NorthRAG
+    project   ~/code/web
     up        31.9d    cpu 6.3m    mem 103,2 MB    idle 4m
     tty       /dev/ttys020
     children  2 — zsh (shell, pid 94840), node (child, pid 94841)
@@ -792,6 +792,12 @@ Corral keeps them:
   or only the commands that failed or were stopped. Click a command for
   everything kept about it, **Copy Command**, **Copy with cd** — the command
   prefixed with a `cd` to where it ran — and **Show in Finder**.
+- **Over time.** A chart above the list counts the commands each five
+  minutes, with the same filters, the failed share of each column in red. A
+  command that ran a minute or more is also drawn along the top as a line from
+  start to end, so a build that held an agent for twenty minutes is a line,
+  not one more tick in a column. Point at a column or a line to read it; click
+  the chart to look back 3, 6, 12 or 24 hours.
 - **Keeping and deleting.** Commands are kept for a year unless you pick 90
   days or forever in **Settings → History**. **Delete History…** there deletes everything
   kept so far; commands still in the transcripts are not read back in, and new

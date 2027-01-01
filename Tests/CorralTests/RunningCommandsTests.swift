@@ -181,7 +181,7 @@ final class RunningCommandsTests: XCTestCase {
             "flutter run -d booted"
         )
         XCTAssertEqual(
-            RunningCommands.summary(of: "cd /code/NorthRAG/landing && node scripts/serve.mjs 8765"),
+            RunningCommands.summary(of: "cd /code/web/landing && node scripts/serve.mjs 8765"),
             "node scripts/serve.mjs 8765"
         )
         XCTAssertEqual(
