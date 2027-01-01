@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum Pane: String, CaseIterable, Identifiable {
-    case agents, usage, insights, disk, sandboxes
+    case agents, usage, insights, disk, sandboxes, commands
 
     var id: String { rawValue }
 
@@ -13,6 +13,7 @@ enum Pane: String, CaseIterable, Identifiable {
         case .insights: return "Insights"
         case .disk: return "On disk"
         case .sandboxes: return "Sandboxes"
+        case .commands: return "Commands"
         }
     }
 
@@ -23,6 +24,7 @@ enum Pane: String, CaseIterable, Identifiable {
         case .insights: return "rosette"
         case .disk: return "internaldrive"
         case .sandboxes: return "shippingbox"
+        case .commands: return "terminal"
         }
     }
 }
@@ -46,7 +48,7 @@ struct RootView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(maxWidth: 560)
+                .frame(maxWidth: 660)
                 .padding(.top, 11)
 
                 switch pane {
@@ -55,6 +57,7 @@ struct RootView: View {
                 case .insights: InsightsView()
                 case .disk: DiskView()
                 case .sandboxes: SandboxesView().environmentObject(model.brig)
+                case .commands: CommandsView()
                 }
             }
         }
@@ -71,7 +74,10 @@ struct RootView: View {
         }
         .onDisappear { model.brig.watching = false }
         .onChange(of: model.runningVersions) { disk.runningVersions = $0 }
-        // Handed to the View menu, whose ⌘1–⌘5 turn the picker above.
+        // An agent chosen from outside the window — the menu bar, a
+        // notification — is shown on the tab that lists it.
+        .onChange(of: model.selection) { if $0 != nil { pane = .agents } }
+        // Handed to the View menu, whose ⌘1–⌘6 turn the picker above.
         .focusedSceneValue(\.pane, $pane)
     }
 }
@@ -86,7 +92,7 @@ extension FocusedValues {
     }
 }
 
-/// View ▸ Agents, Usage, Insights, On disk, Sandboxes, on ⌘1–⌘5 in the picker's order,
+/// View ▸ Agents, Usage, Insights, On disk, Sandboxes, Commands, on ⌘1–⌘6 in the picker's order,
 /// as Safari and Xcode number their tabs. With the window closed or behind
 /// Settings there is no pane to turn, and the items are dimmed.
 struct PaneCommands: View {
@@ -587,6 +593,7 @@ private struct AgentList: View {
 
 private struct AgentRow: View {
     @EnvironmentObject private var model: CorralViewModel
+    @ObservedObject private var versions = AgentVersionChecker.shared
     let group: AgentGroup
     @State private var hovering = false
     @State private var pressed = false
@@ -602,6 +609,41 @@ private struct AgentRow: View {
     private var isExpanded: Bool { model.expanded.contains(group.root.pid) }
     /// What brig's monitor knows about this row, when it is a sandbox.
     private var sandbox: BrigSandbox? { model.sandbox(for: group) }
+
+    /// Where the running version stands. A sandbox's number is its image's,
+    /// not a copy on this Mac, so it is never measured.
+    private var freshness: AgentVersions.Freshness? {
+        guard group.sandbox == nil else { return nil }
+        return versions.freshness(tool: group.root.tool, version: group.root.version)
+    }
+
+    /// Green at the latest release, amber when this Mac has nothing newer but
+    /// the publisher does, and the tool's own colour otherwise — including a
+    /// version a newer copy on this Mac has already overtaken.
+    private var versionColor: Color {
+        switch freshness {
+        case .latest?: return Theme.Severity.active.color
+        case .newestInstalled?: return Theme.Severity.stale.color
+        case .older?, nil: return accent
+        }
+    }
+
+    private var versionHelp: String {
+        let tool = group.root.tool
+        switch freshness {
+        case .latest?:
+            return "The latest release."
+        case .newestInstalled?:
+            let release = versions.release(of: tool).map { " (\($0))" } ?? ""
+            return "The newest copy on this Mac, but a newer release\(release) is out."
+        case .older?:
+            let newest = versions.newestInstalled(of: tool).map { " (\($0))" } ?? ""
+            return "A newer copy\(newest) is already on this Mac. This agent started before it; "
+                + "a new session runs it."
+        case nil:
+            return ""
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -730,7 +772,12 @@ private struct AgentRow: View {
                             if group.root.tool.isProjectScoped, group.root.projectName == nil {
                                 Pill(text: "no project", color: Theme.faint)
                             }
-                            Pill(text: group.root.title, color: accent)
+                            Pill(text: group.root.title, color: versionColor)
+                                .help(versionHelp)
+                            if let pill = longCommandPill {
+                                Pill(text: pill.text, color: pill.color, filled: true)
+                                    .help(pill.help)
+                            }
                             if let tag = group.sandbox {
                                 Pill(
                                     text: tag.agentName,
@@ -853,6 +900,30 @@ private struct AgentRow: View {
             return [tag.machineSummary, place].compactMap { $0 }.joined(separator: " · ")
         }
         return group.root.displayPath ?? group.root.executablePath ?? "—"
+    }
+
+    /// Commands the agent started and left running past the alert age: how
+    /// many, and how long the oldest has run. Amber at first, red after a
+    /// day. The details list them, each with its own Stop.
+    private var longCommandPill: (text: String, color: Color, help: String)? {
+        let now = Date()
+        let long = model.longCommands(for: group, now: now)
+        guard let oldest = long.first else { return nil }
+        let age = oldest.age(asOf: now)
+        let text = long.count == 1
+            ? "command \(age.durationString)"
+            : "\(long.count) commands \(age.durationString)"
+        let color = age >= 86_400 ? Theme.Severity.abandoned.color : Theme.Severity.stale.color
+        let lines = long.map { command in
+            "\(command.summary) — \(command.age(asOf: now).durationString), "
+                + LongCommandAlerts.inlineCost(
+                    cpuLoad: model.load(of: command), bytes: command.residentBytes
+                )
+        }
+        let help = (["Still running, started by this agent:"] + lines
+            + ["Open the row to stop one without stopping the agent."])
+            .joined(separator: "\n")
+        return (text, color, help)
     }
 
     private var stopHelp: String {
@@ -1059,6 +1130,20 @@ private struct DetailPanel: View {
                 field("Command", group.root.arguments.joined(separator: " "), monospaced: true)
             }
 
+            let commands = model.visibleCommands(for: group)
+            if !commands.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("RUNNING COMMANDS (\(commands.count))")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .tracking(0.7)
+                        .foregroundStyle(Theme.faint)
+                    ForEach(commands) { command in
+                        CommandRow(command: command)
+                    }
+                }
+                .padding(.top, 2)
+            }
+
             if !group.children.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("CHILD PROCESSES (\(group.children.count))")
@@ -1098,6 +1183,76 @@ private struct DetailPanel: View {
                 .lineLimit(2)
                 .truncationMode(.middle)
         }
+    }
+}
+
+/// One command the agent started and has not finished, with its own Stop.
+///
+/// Stopping it ends the command and everything under it — `flutter run` and
+/// the Dart VM, `npm start` and its server — and leaves the agent alone; the
+/// agent sees its command end, as it would if the command had failed.
+private struct CommandRow: View {
+    @EnvironmentObject private var model: CorralViewModel
+    @ObservedObject private var watch = LongCommandWatch.shared
+    let command: RunningCommand
+    @State private var confirming = false
+
+    var body: some View {
+        let now = Date()
+        let age = command.age(asOf: now)
+        let load = model.load(of: command)
+        HStack(spacing: 8) {
+            Image(systemName: "terminal")
+                .font(.system(size: 9))
+                .foregroundStyle(Theme.faint)
+                .frame(width: 14)
+            Text(command.summary)
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(command.script)
+            Spacer(minLength: 8)
+            Text(String(format: "%.0f%%", load * 100))
+                .font(.system(size: 10.5, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(Theme.subtle)
+                .help("CPU, the command and everything it started")
+            Text(command.residentBytes.byteString)
+                .font(.system(size: 10.5, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(Theme.subtle)
+            Text(age.durationString)
+                .font(.system(size: 10.5, weight: age >= watch.markAfter ? .semibold : .regular, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(ageColor(age))
+                .frame(minWidth: 34, alignment: .trailing)
+                .help("Running since \(command.startedAt.formatted(date: .abbreviated, time: .shortened))")
+            Button("Stop") { confirming = true }
+                .controlSize(.small)
+                .buttonStyle(.bordered)
+                .help("Stop this command (\(command.processes.count) process"
+                    + "\(command.processes.count == 1 ? "" : "es")); the agent keeps running")
+        }
+        .confirmationDialog(
+            "Stop \(command.summary)?",
+            isPresented: $confirming,
+            titleVisibility: .visible
+        ) {
+            Button("Stop Command") { model.stop(command, force: false) }
+            Button("Force Quit", role: .destructive) { model.stop(command, force: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Ends the command and the \(command.processes.count) process"
+                + "\(command.processes.count == 1 ? "" : "es") under it, freeing "
+                + "\(command.residentBytes.byteString). The agent keeps running and sees "
+                + "the command end.")
+        }
+    }
+
+    private func ageColor(_ age: TimeInterval) -> Color {
+        if age >= 86_400 { return Theme.Severity.abandoned.color }
+        if age >= watch.markAfter { return Theme.Severity.stale.color }
+        return Theme.subtle
     }
 }
 

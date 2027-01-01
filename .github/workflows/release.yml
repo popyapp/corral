@@ -1,7 +1,13 @@
 name: Release
 
-# Every commit on main ships. The version is the base in ./VERSION plus the run
-# number, so it moves forward without anyone remembering to bump anything.
+# Every commit on main ships. The version is the base in ./VERSION plus one
+# past the last release under that base — v0.2.0, v0.2.1, … — so it moves
+# forward without anyone remembering to bump anything, and a new base in
+# ./VERSION starts its line at .0.
+#
+# It used to be the base plus the workflow's run number, which only ever
+# climbs: a new base could never start at zero, and 0.2 would have opened at
+# whatever the run count had reached under 0.1.
 on:
   push:
     branches: [main]
@@ -16,6 +22,12 @@ on:
 
 permissions:
   contents: write
+
+# One release at a time. Two pushes in quick succession would otherwise both
+# find the same last tag and both try to publish the next number.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   # Whether to release is decided from the commit *subject* only.
@@ -65,11 +77,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Asked of the remote rather than of the checkout, which is one commit
+      # deep and holds no tags.
       - name: Work out the version
         run: |
-          BASE=$(cat VERSION)
-          echo "VERSION=$BASE.${{ github.run_number }}" >> "$GITHUB_ENV"
+          BASE=$(tr -d '[:space:]' < VERSION)
+          LAST=-1
+          for ref in $(git ls-remote --tags --refs origin "v$BASE.*" | awk '{print $2}'); do
+            n="${ref#refs/tags/v$BASE.}"
+            if [[ "$n" =~ ^[0-9]+$ ]] && (( n > LAST )); then LAST=$n; fi
+          done
+          echo "VERSION=$BASE.$((LAST + 1))" >> "$GITHUB_ENV"
           echo "COMMIT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          echo "releasing $BASE.$((LAST + 1))"
 
       - name: Test
         run: swift test

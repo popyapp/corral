@@ -33,6 +33,10 @@ enum Entry {
             CLI.insights(days: days, json: args.contains("--json"))
             return
         }
+        if args.contains("--commands") {
+            CommandsCLI.run(CommandsCLI.options(from: args))
+            return
+        }
         if args.contains("--list") {
             var filter: String?
             if let i = args.firstIndex(of: "--search"), args.count > i + 1 {
@@ -53,6 +57,10 @@ enum Entry {
               Corral --insights [--days N] [--json]
                                    habits and badges from your agent sessions
               Corral --list --json machine-readable output
+              Corral --commands [--search <text>] [--project <name>]
+                       [--days N] [--failed] [--limit N] [--json]
+                                   commands your agents ran, newest last;
+                                   needs Command history turned on
               Corral --version     print version
               Corral --statusline <claude|cursor>
                                    status line for that agent; see the menu
@@ -194,6 +202,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             // Asks the first time, then checks only if the answer was yes.
             UpdateChecker.shared.start()
+            // The same, for the agents' versions; waits for the question above.
+            AgentVersionChecker.shared.start()
+            // Before the first banner, so a click on one is never missed.
+            LongCommandWatch.shared.start()
+            // Catches up on the transcripts written while Corral was closed,
+            // if the history is on.
+            CommandHistoryModel.shared.start()
         }
 
         // Closing the last window is when Corral leaves the Dock. See
