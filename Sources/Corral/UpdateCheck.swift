@@ -124,6 +124,10 @@ final class UpdateChecker: ObservableObject {
             ? nil : defaults.bool(forKey: UpdateCheck.settingKey)
     }
 
+    /// True while this launch is going to ask its question, so another
+    /// question can wait its turn rather than open on top of it.
+    var isAboutToAsk: Bool { BuildInfo.isReleaseBuild && isEnabled == nil }
+
     /// At launch. Only a downloaded build asks or checks by itself: one made
     /// with `make app` or `swift run` is somebody's own, and a DMG is not what
     /// it is behind.
@@ -162,6 +166,8 @@ final class UpdateChecker: ObservableObject {
         alert.addButton(withTitle: "Don't Check")
         NSApp.activate(ignoringOtherApps: true)
         setEnabled(alert.runModal() == .alertFirstButtonReturn)
+        // The agent-version question waited for this one; its turn now.
+        AgentVersionChecker.shared.askIfUnanswered()
     }
 
     func setEnabled(_ on: Bool) {

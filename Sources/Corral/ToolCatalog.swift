@@ -159,21 +159,47 @@ enum ToolCatalog {
 
     /// `CFBundleShortVersionString` of the bundle a path executes from.
     ///
-    /// Read once per bundle and remembered: `Bundle(path:)` parses a plist,
-    /// and the inventory asks about a process only once in its life, but a
-    /// dozen helpers of one app would otherwise each parse the same file.
-    private static var bundleVersions: [String: String?] = [:]
+    /// Remembered per bundle, because a dozen helpers of one app would
+    /// otherwise each parse the same file — but only for as long as that file
+    /// is the same file. An app that updates itself in place while Corral is
+    /// open replaces its Info.plist, and the sessions started after that run
+    /// the new version. Remembering the number for good showed them with the
+    /// old one until Corral was restarted.
+    private struct BundleStamp: Equatable {
+        let modified: Date?
+        let inode: UInt64?
+    }
+    private static var bundleVersions: [String: (stamp: BundleStamp, version: String?)] = [:]
     private static let bundleVersionsLock = NSLock()
 
     static func bundleVersion(forExecutable path: String) -> String? {
         guard let bundle = ToolIcon.bundlePath(forExecutable: path) else { return nil }
+        return bundleVersion(atBundle: bundle)
+    }
+
+    static func bundleVersion(atBundle bundle: String) -> String? {
+        let plist = bundle + "/Contents/Info.plist"
+        let attributes = try? FileManager.default.attributesOfItem(atPath: plist)
+        let stamp = BundleStamp(
+            modified: attributes?[.modificationDate] as? Date,
+            inode: (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value
+        )
         bundleVersionsLock.lock()
         defer { bundleVersionsLock.unlock() }
-        if let known = bundleVersions[bundle] { return known }
-        let version = Bundle(path: bundle)?
-            .object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        bundleVersions[bundle] = version
+        if let known = bundleVersions[bundle], known.stamp == stamp { return known.version }
+        let version = shortVersion(ofInfoPlist: plist)
+        bundleVersions[bundle] = (stamp, version)
         return version
+    }
+
+    /// Read from the file itself, not through `Bundle(path:)`, which keeps the
+    /// first Info.plist it parsed for the life of the process.
+    static func shortVersion(ofInfoPlist path: String) -> String? {
+        guard let data = FileManager.default.contents(atPath: path),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil)
+                as? [String: Any]
+        else { return nil }
+        return plist["CFBundleShortVersionString"] as? String
     }
 
     /// Electron stamps its own version into the framework path
@@ -196,11 +222,13 @@ enum ToolCatalog {
     private static func codex(path: String, raw: ProcessScanner.Raw) -> Match? {
         let name = (path as NSString).lastPathComponent
         if name == "codex" || name.hasPrefix("codex-") {
-            return Match(tool: .codex, role: .agent, version: nil)
+            return Match(tool: .codex, role: .agent, version: codexVersion(path: path, arguments: raw.arguments))
         }
         if path.contains("/@openai/codex") || path.contains("/.codex/") {
-            return Match(tool: .codex, role: .agent, version: nil)
+            return Match(tool: .codex, role: .agent, version: codexVersion(path: path, arguments: raw.arguments))
         }
+        // The copy ChatGPT carries has ChatGPT's number on its bundle, not
+        // Codex's, so it goes without one.
         if path.contains("/ChatGPT.app/") {
             let isHelper = path.contains("/Frameworks/") || path.contains("/Helpers/")
             return Match(tool: .codex, role: isHelper ? .helper : .agent, version: nil)
@@ -210,9 +238,55 @@ enum ToolCatalog {
         if raw.arguments.contains(where: {
             $0.contains("@openai/codex") || $0.hasSuffix("/codex.js")
         }) {
-            return Match(tool: .codex, role: .agent, version: nil)
+            return Match(tool: .codex, role: .agent, version: codexVersion(path: path, arguments: raw.arguments))
         }
         return nil
+    }
+
+    /// The version a Codex executable came from, when where it lives says so.
+    ///
+    /// Codex's own installers each leave it somewhere that names it:
+    ///  - the standalone installer, `~/.codex/packages/standalone/releases/
+    ///    0.180.0-aarch64-apple-darwin/`, behind a `current` link that the
+    ///    kernel has already resolved by the time the path reaches us;
+    ///  - Homebrew, `…/Caskroom/codex/0.180.0/` or `…/Cellar/codex/0.180.0/`;
+    ///  - npm, bun and pnpm, a package whose manifest carries the number.
+    /// A `codex` found anywhere else keeps no record of its version.
+    static func codexVersion(path: String, arguments: [String]) -> String? {
+        for marker in ["/packages/standalone/releases/", "/packages/app-server-daemon/releases/"] {
+            if let folder = component(after: marker, in: path) {
+                return validVersion(AgentVersions.strippingTargetTriple(folder))
+            }
+        }
+        for marker in ["/Caskroom/codex/", "/Cellar/codex/"] {
+            if let folder = component(after: marker, in: path) {
+                return validVersion(AgentVersions.strippingHomebrewRevision(folder))
+            }
+        }
+        for candidate in [path] + arguments {
+            if let package = codexPackageDirectory(in: candidate) {
+                return AgentVersions.npmPackageVersion(atDirectory: package)
+            }
+        }
+        return nil
+    }
+
+    private static func component(after marker: String, in path: String) -> String? {
+        guard let range = path.range(of: marker) else { return nil }
+        return path[range.upperBound...].split(separator: "/").first.map(String.init)
+    }
+
+    private static func validVersion(_ text: String) -> String? {
+        AgentVersions.isVersion(text) ? text : nil
+    }
+
+    /// `…/@openai/codex` itself, or the platform package npm installs beside
+    /// it, `…/@openai/codex-darwin-arm64`.
+    private static func codexPackageDirectory(in path: String) -> String? {
+        guard let range = path.range(
+            of: #"/@openai/codex(-[a-z0-9]+-[a-z0-9]+)?/"#, options: .regularExpression)
+        else { return nil }
+        return String(path[path.startIndex..<path.index(before: range.upperBound)])
     }
 
     // ─ Cursor's CLI agent ───────────────────────────────────────────────────

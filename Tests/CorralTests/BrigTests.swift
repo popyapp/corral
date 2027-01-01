@@ -406,8 +406,12 @@ final class SandboxGroupTests: XCTestCase {
     }
 
     func testTheSandboxesTabComesAfterTheExistingOnes() {
-        // ⌘1–⌘4 are documented and in people's fingers; the new tab is ⌘5.
-        XCTAssertEqual(Pane.allCases.map(\.rawValue), ["agents", "usage", "insights", "disk", "sandboxes"])
+        // ⌘1–⌘4 are documented and in people's fingers; the new tab is ⌘5,
+        // and Commands, newer still, is ⌘6.
+        XCTAssertEqual(
+            Pane.allCases.map(\.rawValue),
+            ["agents", "usage", "insights", "disk", "sandboxes", "commands"]
+        )
     }
 }
 

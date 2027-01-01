@@ -215,6 +215,73 @@ final class ToolCatalogTests: XCTestCase {
             )
         )
         XCTAssertEqual(match.tool, .codex)
+        // ChatGPT's bundle carries ChatGPT's number, not Codex's.
+        XCTAssertNil(match.version)
+    }
+
+    // The layouts Codex's own installers leave, from its install script and
+    // install-context crate.
+
+    func testCodexStandaloneInstallNamesItsVersion() throws {
+        let match = try XCTUnwrap(ToolCatalog.identify(raw(
+            "/Users/someone/.codex/packages/standalone/releases/0.180.0-aarch64-apple-darwin/codex")))
+        XCTAssertEqual(match.tool, .codex)
+        XCTAssertEqual(match.version, "0.180.0")
+    }
+
+    func testCodexHomebrewInstallsNameTheirVersion() throws {
+        let cask = try XCTUnwrap(ToolCatalog.identify(raw(
+            "/opt/homebrew/Caskroom/codex/0.180.0/codex-aarch64-apple-darwin")))
+        XCTAssertEqual(cask.version, "0.180.0")
+        let formula = try XCTUnwrap(ToolCatalog.identify(raw("/opt/homebrew/Cellar/codex/0.179.0_1/bin/codex")))
+        XCTAssertEqual(formula.version, "0.179.0")
+    }
+
+    func testCodexNpmInstallReadsItsPackage() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("corral-codex-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let package = root.appendingPathComponent("lib/node_modules/@openai/codex")
+        try FileManager.default.createDirectory(
+            at: package.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try Data(#"{"version":"0.180.0"}"#.utf8).write(to: package.appendingPathComponent("package.json"))
+
+        let viaNode = try XCTUnwrap(ToolCatalog.identify(raw(
+            "/opt/homebrew/bin/node",
+            args: ["node", package.appendingPathComponent("bin/codex.js").path],
+            comm: "node")))
+        XCTAssertEqual(viaNode.tool, .codex)
+        XCTAssertEqual(viaNode.version, "0.180.0")
+    }
+
+    func testACodexThatKeepsNoRecordHasNoVersion() throws {
+        let match = try XCTUnwrap(ToolCatalog.identify(raw("/Users/someone/.local/bin/codex")))
+        XCTAssertNil(match.version)
+    }
+
+    // ─ Bundle versions ──────────────────────────────────────────────────────
+
+    /// An app that updates itself in place while Corral is open: the sessions
+    /// started after it run the new version, and must say so.
+    func testABundleUpdatedInPlaceIsReadAgain() throws {
+        let app = FileManager.default.temporaryDirectory
+            .appendingPathComponent("corral-bundle-\(UUID().uuidString)/Kiro CLI.app")
+        defer { try? FileManager.default.removeItem(at: app.deletingLastPathComponent()) }
+        let contents = app.appendingPathComponent("Contents")
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let plist = contents.appendingPathComponent("Info.plist")
+        func write(_ version: String) throws {
+            let data = try PropertyListSerialization.data(
+                fromPropertyList: ["CFBundleShortVersionString": version], format: .xml, options: 0)
+            // A new file, as an updater's replacement is.
+            try? FileManager.default.removeItem(at: plist)
+            try data.write(to: plist)
+        }
+
+        try write("2.21.2")
+        XCTAssertEqual(ToolCatalog.bundleVersion(atBundle: app.path), "2.21.2")
+        try write("3.14.0")
+        XCTAssertEqual(ToolCatalog.bundleVersion(atBundle: app.path), "3.14.0")
     }
 
     // ─ Kiro ─────────────────────────────────────────────────────────────────

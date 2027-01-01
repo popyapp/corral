@@ -53,6 +53,11 @@ idle, what it spawned, and what it is costing you.
 - **The whole footprint.** Every agent's children — MCP servers, `node` helpers,
   the `caffeinate` that has been quietly stopping your Mac from sleeping — and
   the memory they hold together.
+- **Commands left running.** The `flutter run`, dev server or watcher an agent
+  sent to the background and never stopped, with how long it has run and what
+  it costs. Past three hours the row says so, and a notification does too, with
+  a button that stops the command and leaves the agent running. See [Commands
+  left running](#commands-left-running).
 - **Where it came from.** Executable path, full command line, parent process,
   controlling terminal, start time.
 - **What each agent has spent.** Tokens since the agent started, subagents
@@ -85,18 +90,23 @@ idle, what it spawned, and what it is costing you.
   stretched across it — and a stretch when Corral was not running stays empty
   too, because it will not draw across a sleep it did not observe.
 - **Light or dark.** Corral follows the system, or you can pin it either way
-  in Settings (⌘,) — a window you leave open all day is
+  in **Settings → General** (⌘,) — a window you leave open all day is
   the kind you might want dark on a light desktop.
 - **Sorting.** By how long it has been running (the default — the thing you
   forgot about is the thing you came here to find), by memory, by CPU across the
   whole group, or by project name. Each order has an obvious direction, so
   picking one applies it; picking the same one again reverses it. Remembered
   between launches.
-- **Tabs.** ⌘1 Agents, ⌘2 Usage, ⌘3 Insights, ⌘4 On disk, ⌘5 Sandboxes —
-  also under View.
+- **Tabs.** ⌘1 Agents, ⌘2 Usage, ⌘3 Insights, ⌘4 On disk, ⌘5 Sandboxes,
+  ⌘6 Commands — also under View.
 - **Search.** ⌘F in either pane. An agent matches on its project, path, tool,
   version, pid, terminal, command line — and on what it spawned, so searching
   for an MCP server finds the agent running it.
+- **Every command they ran, searchable.** Turn on the command history and a
+  Commands tab keeps what Claude Code and Codex ran — the command, where,
+  when and whether it worked, never your prompts or the output — long after
+  the tool has deleted its own transcript. See [Command
+  history](#command-history).
 - **What they left on disk.** A second tab measures every cache, superseded
   version and log the tools have accumulated, sorted by how safe it is to
   remove. On the machine this was written on that came to 14 GB.
@@ -176,7 +186,7 @@ and the plan on the pill comes from its sign-in file rather than from the last
 turn, so an upgrade shows the day it happens rather than the next time Codex
 runs. The
 other two record nothing — but both hand their figures to a status line command
-on every update, and Corral can be that command. Turn it on in **Settings**
+on every update, and Corral can be that command. Turn it on in **Settings → Usage**
 (⌘, — or *Settings…* on the menu bar item), or from the Usage tab. It asks first, shows
 the exact setting it will add to `~/.claude/settings.json` or
 `~/.cursor/cli-config.json`, keeps a timestamped copy of the file, and refuses
@@ -201,9 +211,10 @@ exact where every other reader has to reason from paths and times. Kiro Crew's
 agents are Kiro CLI engines it starts per session, so they read the same way
 and are listed under the Crew app.
 
-What the account has left is not on this Mac at all, and this is one of two
-places Corral will use the network (the other is the [update check](#updates)) —
-off until you turn it on, from **Settings → Ask Kiro for Account Usage** or the
+What the account has left is not on this Mac at all, and this is one of three
+places Corral will use the network (the others are the [update check](#updates)
+and the [agent version check](#agent-versions)) —
+off until you turn it on, from **Settings → Usage → Ask Kiro for Account Usage** or the
 Usage tab. It asks first, in a
 dialog that says exactly what happens: every five minutes Corral reads the
 sign-in token Kiro CLI keeps in its own store, sends one HTTPS request to the
@@ -562,6 +573,46 @@ Updates…** in the Corral menu and the menu bar item asks once, whenever you li
 either way. A build made with `make app` or `swift run` never asks or checks by
 itself.
 
+### Agent versions
+
+Each row's version can say where it stands. **Green** is the publisher's latest
+release. **Amber** is the newest copy on this Mac when a newer release is out,
+so the Mac has not updated yet. A version that a newer copy on this Mac has
+already overtaken keeps the tool's own colour: the agent started before the
+update landed, and a new session runs the newer one. Point at the version for
+which numbers it was measured against.
+
+The newest copy on this Mac comes from where each tool installs itself: the
+versions directories of Claude Code and Cursor's CLI agent, the Kiro CLI app
+bundle, and for Codex every install it has — the standalone installer's
+releases, Homebrew, and npm, bun or pnpm. Codex's running version comes from
+the same places; a `codex` found anywhere else keeps no record of its version
+and keeps its colour.
+
+The latest release:
+
+- **Codex** checks for itself, every twenty hours while it runs, and writes down
+  what it found in `~/.codex/version.json` — against Homebrew's cask for a
+  Homebrew copy, GitHub's latest release otherwise. Corral reads that file, so
+  Codex needs nothing sent and no yes.
+- **Claude Code, Cursor and Kiro** have to be asked, so this is off until you
+  say yes. Corral asks once, after the update question, and only when one of
+  them is installed. Say yes and Corral sends one HTTPS request per installed
+  agent when it opens and every six hours while it stays open:
+  `registry.npmjs.org` for Claude Code's release tags (following
+  `autoUpdatesChannel` in Claude Code's settings, so `stable` is measured
+  against stable), `cursor.com/install` for the build Cursor's installer
+  downloads, and the release manifest on
+  `desktop-release.q.us-east-1.amazonaws.com`, the host Kiro CLI's own updater
+  reads. Nothing about your agents, projects or usage goes with them.
+
+An answer older than two days is not trusted, so a Codex that has not looked
+in a while, or a Mac that has been offline, leaves the colours as they were.
+Turning the asking off drops what it found. **Settings → Updates** has the
+switch. A Kiro CLI on 2.x shows amber while 3.x is out, which is true, even
+if the move to 3 is one Kiro's updater makes you take by hand. Gemini CLI is
+not recognised by Corral yet.
+
 ## Signing and notarisation
 
 Downloaded apps that Apple has not seen get stopped by Gatekeeper, so releases
@@ -630,6 +681,8 @@ Corral --disk           # what is on disk (read-only; nothing is deleted)
 Corral --insights       # habits and badges from the last 30 days
 Corral --insights --days 90 --json   # the same figures for a script, or an agent
 Corral --bench          # how much a refresh costs
+Corral --commands --search '"docker compose"' --days 30 # the command history
+Corral --commands --project heroshot --failed --json    # what failed there
 ```
 
 ```
@@ -640,7 +693,115 @@ Corral --bench          # how much a refresh costs
     up        6.1d    cpu 39.2s    mem 88,5 MB    idle 15.0h
     tty       /dev/ttys016
     children  4 — node (MCP server, pid 5800), node (MCP server, pid 5801), …
+
+  Claude Code 2.1.332  ·  pid 4656
+    project   /Volumes/webroot/github/NorthRAG
+    up        31.9d    cpu 6.3m    mem 103,2 MB    idle 4m
+    tty       /dev/ttys020
+    children  2 — zsh (shell, pid 94840), node (child, pid 94841)
+    command   node scripts/serve.mjs 8765  ·  3.0d  ·  idle, holding 4,9 MB  ·  pid 94840
 ```
+
+`--json` gives the same commands under each agent's `commands`, with their
+age, process count, memory and CPU.
+
+## Commands left running
+
+An agent runs every command the same way: it starts a shell and hands it the
+command. Most are gone in seconds. The ones that are not are the ones it sent
+to the background — `flutter run`, `npm run dev`, a test watcher — and nothing
+stops them when the task they were for is over. On the Mac this was written
+on, an agent had kept a `flutter run`, its Dart VMs and a simulator going for
+nearly four days.
+
+Corral treats a shell whose parent is an agent as one command, and everything
+under that shell as what the command started. That includes the session a
+Claude Code background job runs in under its daemon. A dev server or build
+tool the agent starts directly counts too, unless it started with the agent:
+that is an MCP server launched through `npm exec`, part of the agent itself.
+MCP servers, `caffeinate` and other agents are never commands.
+
+- **In the row**, a pill says how many commands have passed the alert age and
+  how long the oldest has run: amber, then red after a day. Point at it for
+  each command's CPU and memory.
+- **In the details**, *Running commands* lists every command older than half a
+  minute: the part of it that is running (`npm start`, not the `cd` and
+  `npm ci` before it), its CPU and memory together with everything it started,
+  and its age. Point at a command for the whole line the agent wrote. **Stop**
+  ends the command and everything under it, children first, and leaves the
+  agent running; the agent sees its command end.
+- **A notification** arrives when a command passes the age set in **Settings →
+  Alerts** (⌘,), three hours unless you change it, and again each time its age doubles:
+  three hours, six, twelve, a day, two days. Several at once arrive as one
+  notification. A command already days old the first time Corral sees it is
+  mentioned once, not once for every step it passed. Click the notification to
+  open the agent, or press **Stop Command** on it. The banner carries the
+  command's start time as well as its pid, so a pid reused since the banner
+  was posted is never stopped.
+
+macOS asks whether Corral may send notifications the first time there is one
+to send. Say no, or set the alert age to Never, and the row and the details
+still mark these commands.
+
+## Command history
+
+An agent's commands are the part of a session you go looking for later: the
+`docker run` with the right flags, the migration it ran against staging, the
+`curl` that finally worked. Your shell history never sees them — the agent
+runs its own shell — and the transcripts that do hold them cannot be searched
+and do not last: Claude Code deletes its transcripts after 30 days.
+
+Turn on the history, in the **Commands** tab (⌘6) or in **Settings → History** (⌘,), and
+Corral keeps them:
+
+```
+  TODAY
+  10:41  curl -s -m 8 -o /dev/null -w '%{http_code}' https://staging…/health   api   18s  exit 28
+         Check whether staging is reachable again
+  10:37  docker compose -f compose.test.yml up -d postgres                    api    4s
+         Start the test database
+```
+
+- **What is kept.** The command, the folder it ran in and the project the
+  session started in, the git branch, the agent and session, when it started
+  and ended, and how it ended: an exit code, interrupted, never run (turned
+  down, or stopped by a permission rule or a hook), or sent to the background.
+  Claude Code's one-line description of each command comes with it. A command
+  longer than 8,000 characters — a heredoc writing a file, usually — keeps its
+  first 8,000.
+- **What is not.** Your prompts, the agent's replies, and the command's output.
+- **Secrets.** Before a command is kept, values that announce themselves are
+  replaced with `[REDACTED]`: a variable or flag whose name says token,
+  secret, password or key (`API_KEY=…`, `--token …`), an `Authorization`
+  header, a password in a URL or after `curl -u`, a private key block, and the
+  prefixes the big providers put on their keys (`sk-`, `ghp_`, `AKIA`, `xoxb-`
+  and the like). A secret with no name and no prefix looks like any other
+  string and is kept as written.
+- **Where from.** Claude Code's transcripts, subagents and background jobs
+  included, and Codex's. Turning the history on reads every transcript still
+  on disk — on the Mac this was written on, 28,000 commands going back four
+  months, read in about twenty seconds. After that Corral reads only what has
+  been added, every 30 seconds while it runs; a session from while Corral was
+  closed is read the next time it opens, if the tool has not deleted it by
+  then. Codex compresses a finished session with zstd, which macOS does not
+  ship; with Homebrew's `zstd` installed those are read too. Cursor and Kiro
+  are not read yet.
+- **Finding one.** Search matches every word you type in the command, its
+  description, its folder and its branch; words in double quotes
+  (`"flutter run"`) are found together, as one phrase. Narrow it to one project, one agent,
+  or only the commands that failed or were stopped. Click a command for
+  everything kept about it, **Copy Command**, **Copy with cd** — the command
+  prefixed with a `cd` to where it ran — and **Show in Finder**.
+- **Keeping and deleting.** Commands are kept for a year unless you pick 90
+  days or forever in **Settings → History**. **Delete History…** there deletes everything
+  kept so far; commands still in the transcripts are not read back in, and new
+  ones are added while the history is on. Turning the history off stops adding
+  commands and keeps what is there until you delete it.
+
+The history is `~/Library/Application Support/Corral/commands.sqlite`, a
+SQLite file readable by you alone. `corral --commands` reads it too, after
+catching up with the transcripts, so it is current whether or not the window
+is open.
 
 ## Stopping things
 
@@ -654,6 +815,9 @@ Corral --bench          # how much a refresh costs
   or itself.
 - A brig sandbox is stopped with `brig stop`, never with a signal, and is never
   part of Reclaim. See [Sandboxes](#sandboxes).
+- One command an agent left running can be stopped on its own, from the
+  details or from its notification, with the agent left running. See
+  [Commands left running](#commands-left-running).
 
 ## Privacy and permissions
 
@@ -662,13 +826,25 @@ no entitlements. Every fact it shows is already readable by any process running
 as you: `sysctl` for the process table and argument vectors, `proc_pidinfo` for
 working directories, `proc_pid_rusage` for CPU and memory.
 
+The one thing macOS asks about is notifications, the first time Corral has a
+command that has run too long to tell you about. They are posted on this Mac
+and go nowhere else.
+
 It reads the *argument* vector and deliberately stops there — the environment
 block sits right after it in the same buffer and is full of API keys, so Corral
 never reads that far.
 
 The token ledger holds counts, the paths of the logs they came from and the
-project folders they were spent in. Nothing an agent said is copied out of a
-transcript.
+project folders they were spent in. Apart from the command history, nothing an
+agent said is copied out of a transcript.
+
+The [command history](#command-history) is off until you turn it on. It keeps
+the commands agents ran — with secrets that announce themselves masked, and
+never your prompts, the replies or any output — in
+`~/Library/Application Support/Corral/commands.sqlite`, readable by you alone,
+for a year unless you change it. **Settings → History** deletes it in one step. To read
+Codex's compressed sessions it runs Homebrew's `zstd`, when that is installed,
+on those files alone.
 
 Insights reads transcripts in full, in memory, and keeps what it found in
 `~/Library/Application Support/Corral/insights.json`: counts, times, project
@@ -677,7 +853,7 @@ hash of each prompt of eight words or fewer, so the same prompt sent forty times
 can be recognised without being written down. It runs `git log` and
 `git config user.email` in the repositories your sessions ran in, read-only.
 
-Nothing leaves your machine, with two exceptions you have to turn on yourself:
+Nothing leaves your machine, with three exceptions you have to turn on yourself:
 
 - **Ask Kiro for Account Usage** sends Kiro CLI's own sign-in token to Kiro's
   servers to read the account's credit balance, and nothing else. It is off by
@@ -686,6 +862,10 @@ Nothing leaves your machine, with two exceptions you have to turn on yourself:
 - **Check for updates automatically** asks GitHub for the latest release, with
   nothing about you in the request. A downloaded build asks before the first
   check; see [Updates](#updates).
+- **Ask for the latest agent versions** asks npm, Cursor and Kiro for the latest
+  release of the agents installed here, with nothing about you in the request.
+  It asks before the first check; see [Agent versions](#agent-versions).
+  Codex's own update check is read from its file instead, with nothing sent.
 
 Every other line of the app is file reads, and, for [brig sandboxes](#sandboxes)
 while the window is open, brig's own read-only commands on this Mac.

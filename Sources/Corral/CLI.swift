@@ -226,6 +226,15 @@ enum CLI {
                     .joined(separator: ", ")
                 print("    children  \(group.children.count) — \(summary)")
             }
+            // What the agent started and left running, oldest first, with the
+            // same cost the window's row gives it.
+            for command in RunningCommands.find(in: group)
+            where command.age(asOf: Date()) >= RunningCommands.visibleAfter {
+                let load = command.processes.reduce(0) { $0 + inventory.activity(for: $1.pid).cpuLoad }
+                print("    command   \(command.summary)  ·  \(command.age(asOf: Date()).durationString)"
+                    + "  ·  " + LongCommandAlerts.inlineCost(cpuLoad: load, bytes: command.residentBytes)
+                    + "  ·  pid \(command.process.pid)")
+            }
             print("")
         }
     }
@@ -310,6 +319,20 @@ enum CLI {
             if let memory = tag.memoryMiB { sandbox["memory_mib"] = memory }
             if let ip = tag.ip { sandbox["ip"] = ip }
             dict["sandbox"] = sandbox
+        }
+        let commands = RunningCommands.find(in: group)
+        if !commands.isEmpty {
+            dict["commands"] = commands.map { command in
+                [
+                    "pid": command.process.pid,
+                    "command": command.summary,
+                    "started_at": ISO8601DateFormatter().string(from: command.startedAt),
+                    "age_seconds": Int(command.age(asOf: Date())),
+                    "processes": command.processes.count,
+                    "resident_bytes": command.residentBytes,
+                    "cpu_load": command.processes.reduce(0) { $0 + inventory.activity(for: $1.pid).cpuLoad },
+                ] as [String: Any]
+            }
         }
         if let idle = group_.idleFor { dict["idle_seconds"] = Int(idle) }
         if let child = group_.busiestChild, child.load >= GroupActivity.childBusyThreshold {

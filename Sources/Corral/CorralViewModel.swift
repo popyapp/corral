@@ -16,6 +16,9 @@ final class CorralViewModel: ObservableObject {
     @Published var query: String = ""
     @Published private(set) var lastRefresh: Date?
     @Published private(set) var trends = Trends()
+    /// What each agent has running that it started, by the agent's pid. Only
+    /// agents with something running are present.
+    @Published private(set) var commands: [pid_t: [RunningCommand]] = [:]
     /// How far back the header graph looks. Clicking it cycles the range.
     @Published var trendRange: TrendRange = .hour
     /// Which figure the header graph plots. Clicking a number selects it.
@@ -103,6 +106,14 @@ final class CorralViewModel: ObservableObject {
         runningVersions = Set(groups.compactMap { $0.root.version })
         lastRefresh = inventory.lastRefresh
         recordTrends()
+        commands = Dictionary(
+            groups.compactMap { group in
+                let found = RunningCommands.find(in: group)
+                return found.isEmpty ? nil : (group.root.pid, found)
+            },
+            uniquingKeysWith: { a, _ in a }
+        )
+        LongCommandWatch.shared.review(groups: groups, commands: commands, cpuLoad: load(of:))
         brig.tick()
         if let selection, !groups.contains(where: { $0.root.pid == selection }) {
             self.selection = nil
@@ -395,6 +406,54 @@ final class CorralViewModel: ObservableObject {
     /// Version strings currently executing. The disk side uses this so a
     /// version in use is never offered for deletion, however old its number.
     @Published private(set) var runningVersions: Set<String> = []
+
+    // ─ Running commands ─────────────────────────────────────────────────────
+
+    /// Everything an agent has running that it started, oldest first.
+    func runningCommands(forAgent pid: pid_t) -> [RunningCommand] {
+        commands[pid] ?? []
+    }
+
+    /// The ones worth listing: old enough not to be gone by the next refresh.
+    func visibleCommands(for group: AgentGroup, now: Date = Date()) -> [RunningCommand] {
+        runningCommands(forAgent: group.root.pid)
+            .filter { $0.age(asOf: now) >= RunningCommands.visibleAfter }
+    }
+
+    /// The ones running longer than the alert age, which the row calls out.
+    func longCommands(for group: AgentGroup, now: Date = Date()) -> [RunningCommand] {
+        let after = LongCommandWatch.shared.markAfter
+        return runningCommands(forAgent: group.root.pid).filter { $0.age(asOf: now) >= after }
+    }
+
+    /// Cores the command and everything it started are using now.
+    func load(of command: RunningCommand) -> Double {
+        command.processes.reduce(0) { $0 + activity(for: $1.pid).cpuLoad }
+    }
+
+    /// Stops one command and what it started, leaving the agent running.
+    ///
+    /// Looked up again by its key first: the row or banner that asked may be
+    /// a refresh behind, and the tree under it may have grown since.
+    func stop(_ command: RunningCommand, force: Bool) {
+        guard let current = runningCommands(forAgent: command.agentPid)
+            .first(where: { $0.key == command.key })
+        else {
+            announce("\(command.summary) has already ended.")
+            return
+        }
+        let outcome = Terminator.stop(
+            Array(current.processes.reversed()),
+            method: force ? .force : .graceful
+        )
+        report(outcome, subject: current.summary)
+        refresh()
+    }
+
+    /// A line in the window's banner, for something that happened elsewhere.
+    func announce(_ text: String) {
+        banner = Banner(kind: .warning, text: text)
+    }
 
     // ─ Actions ──────────────────────────────────────────────────────────────
 
