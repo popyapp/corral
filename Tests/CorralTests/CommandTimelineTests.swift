@@ -1,8 +1,8 @@
 import XCTest
 @testable import Corral
 
-/// The chart above the command list: five-minute columns, and lines for the
-/// commands that ran long.
+/// The chart above the command list: five-minute columns for how many ran,
+/// and under the line how long the longest of each took.
 final class CommandTimelineTests: XCTestCase {
 
     private var folder: URL!
@@ -75,26 +75,33 @@ final class CommandTimelineTests: XCTestCase {
         XCTAssertEqual(searched.total, 0)
     }
 
-    func testLinesAreTheCommandsThatRanAMinuteOrMoreLongestFirst() throws {
+    func testEachColumnKeepsItsLongestFinishedRun() throws {
         let store = try store()
         write(store, [
-            command("short", at: 0, ran: 59),
+            command("quick", at: 0, ran: 9),                              // under `shortest`
             command("minute", at: 60, ran: 60),
             command("long", at: 120, ran: 1_500, outcome: .failed),
             command("background", at: 180, ran: 3_000, outcome: .background),
-            command("waiting", at: 240),                               // no result yet
-            // Began before the window and ran into it: drawn from its edge.
-            command("earlier", at: -600, ran: 900),
-            // Began and ended before it.
-            command("gone", at: -900, ran: 120),
+            command("waiting", at: 240),                                  // no result yet
+            command("twelve", at: 300, ran: 12),                          // the next column
+            command("instant", at: 600, ran: 0.4),                        // the one after
+            command("earlier", at: -600, ran: 900),                       // before the window
+            command("elsewhere", at: 900, ran: 120, project: "/work/other"),
         ])
 
-        let timeline = store.timeline(CommandQuery(), from: Date(timeIntervalSince1970: base), slices: 12)
-        XCTAssertEqual(timeline.spans.map(\.call), ["long", "earlier", "minute"])
-        XCTAssertEqual(timeline.spans.first?.duration, 1_500)
-        XCTAssertEqual(timeline.spans.first?.outcome, .failed)
-        // Counted where it started, whether or not it is drawn.
+        let start = Date(timeIntervalSince1970: base)
+        let timeline = store.timeline(CommandQuery(), from: start, slices: 4)
+        XCTAssertEqual(timeline.longest.map { $0?.call }, ["long", "twelve", nil, "elsewhere"])
+        XCTAssertEqual(timeline.longest[0]?.duration, 1_500)
+        XCTAssertEqual(timeline.longest[0]?.outcome, .failed)
+        XCTAssertEqual(timeline.longest[0]?.command, "make test")
+        XCTAssertEqual(timeline.longestRun?.call, "long")
+        // Counted where it started, whether or not it is the one drawn.
         XCTAssertEqual(timeline.counts[0], 5)
+
+        let filtered = store.timeline(CommandQuery(project: "/work/app"), from: start, slices: 4)
+        XCTAssertEqual(filtered.longest.map { $0?.call }, ["long", "twelve", nil, nil])
+        XCTAssertNil(CommandTimeline(start: start, slices: 4).longestRun)
     }
 
     func testTheWindowEndsWithTheFiveMinutesNowIsIn() {
@@ -116,39 +123,40 @@ final class CommandTimelineTests: XCTestCase {
         XCTAssertEqual(CommandTimeline.Range.day.next, .threeHours)
     }
 
-    func testOverlappingLinesTakeRowsAndSpillIntoTheOneFreedFirst() {
-        func span(_ call: String, _ from: TimeInterval, _ to: TimeInterval) -> CommandTimeline.Span {
-            CommandTimeline.Span(
-                call: call,
-                started: Date(timeIntervalSince1970: base + from),
-                ended: Date(timeIntervalSince1970: base + to),
-                outcome: .succeeded, command: call
-            )
-        }
-        var timeline = CommandTimeline(start: Date(timeIntervalSince1970: base), slices: 12)
-        // a, b and d take a row each; e finds none free and joins b's, which
-        // frees first, and c then follows it there.
-        timeline.spans = [
-            span("a", 0, 600), span("b", 100, 300), span("c", 300, 500),
-            span("d", 150, 900), span("e", 200, 400),
-        ]
-        let lanes = timeline.lanes(3)
-        XCTAssertEqual(lanes.map { $0.map(\.call) }, [["a"], ["b", "e", "c"], ["d"]])
-        XCTAssertEqual(timeline.lanes(0).count, 0)
+    func testTheWaitIsOnALogScaleFromTenSecondsToAnHour() {
+        XCTAssertEqual(CommandTimeline.depth(0), 0)
+        XCTAssertEqual(CommandTimeline.depth(CommandTimeline.shortest), 0)
+        XCTAssertEqual(CommandTimeline.depth(60), 0.30, accuracy: 0.01)
+        XCTAssertEqual(CommandTimeline.depth(600), 0.70, accuracy: 0.01)
+        XCTAssertEqual(CommandTimeline.depth(3_600), 1)
+        XCTAssertEqual(CommandTimeline.depth(7 * 3_600), 1)
+        let steps: [TimeInterval] = [11, 30, 60, 180, 600, 1_800, 3_599]
+        XCTAssertEqual(steps.map(CommandTimeline.depth), steps.map(CommandTimeline.depth).sorted())
+        XCTAssertEqual(CommandTimeline.marks.map(\.label), ["1m", "10m"])
     }
 
-    func testThePointerReadsAColumnOrALine() {
+    func testThePointerReadsAColumnAndTheCardTheWindow() {
         var timeline = CommandTimeline(start: Date(timeIntervalSince1970: base), slices: 2)
         timeline.counts = [23, 1]
         timeline.failed = [2, 0]
-        XCTAssertTrue(CommandTimelineChart.describe(slot: 0, in: timeline).hasSuffix("· 23 commands · 2 failed"))
-        XCTAssertTrue(CommandTimelineChart.describe(slot: 1, in: timeline).hasSuffix("· 1 command"))
-
-        let line = CommandTimeline.Span(
+        timeline.longest[0] = CommandTimeline.Run(
             call: "x", started: Date(timeIntervalSince1970: base),
             ended: Date(timeIntervalSince1970: base + 7_560), outcome: .interrupted,
             command: "flutter run -d booted\nsecond line"
         )
-        XCTAssertEqual(CommandTimelineChart.describe(line), "2.1h · stopped · flutter run -d booted …")
+
+        let busy = CommandTimelineChart.describe(slot: 0, in: timeline)
+        XCTAssertTrue(busy.count.hasSuffix("· 23 commands · 2 failed"))
+        XCTAssertEqual(busy.wait, "longest 2.1h · stopped · flutter run -d booted …")
+
+        let quiet = CommandTimelineChart.describe(slot: 1, in: timeline)
+        XCTAssertTrue(quiet.count.hasSuffix("· 1 command"))
+        XCTAssertNil(quiet.wait)
+
+        XCTAssertEqual(
+            CommandTimelineChart.summary(timeline),
+            .init(count: "24 commands · peak 23/5m", wait: "longest 2.1h · stopped")
+        )
+        XCTAssertNil(CommandTimelineChart.summary(CommandTimeline(start: timeline.start, slices: 2)))
     }
 }

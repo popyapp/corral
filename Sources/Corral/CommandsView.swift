@@ -111,7 +111,7 @@ struct CommandsView: View {
             // chose — and stays out of the way of the list under it.
             CommandTimelineCard()
                 .frame(minWidth: 180, maxWidth: 520)
-                .frame(height: 56)
+                .frame(height: 68)
                 .layoutPriority(-1)
         }
         .font(.system(size: 11.5))
