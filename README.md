@@ -793,11 +793,12 @@ Corral keeps them:
   everything kept about it, **Copy Command**, **Copy with cd** — the command
   prefixed with a `cd` to where it ran — and **Show in Finder**.
 - **Over time.** A chart above the list counts the commands each five
-  minutes, with the same filters, the failed share of each column in red. A
-  command that ran a minute or more is also drawn along the top as a line from
-  start to end, so a build that held an agent for twenty minutes is a line,
-  not one more tick in a column. Point at a column or a line to read it; click
-  the chart to look back 3, 6, 12 or 24 hours.
+  minutes, with the same filters, the failed share of each column in red.
+  Under the line, each column hangs down as far as the longest of its commands
+  ran: a minute reaches the first guide, ten minutes the second, an hour the
+  foot. A build that held an agent for twenty minutes is then a deep column,
+  not one more tick among the quick ones. Point at a column to read both and
+  the command's name; click the chart to look back 3, 6, 12 or 24 hours.
 - **Keeping and deleting.** Commands are kept for a year unless you pick 90
   days or forever in **Settings → History**. **Delete History…** there deletes everything
   kept so far; commands still in the transcripts are not read back in, and new

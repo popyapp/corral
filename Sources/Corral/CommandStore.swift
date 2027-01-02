@@ -308,8 +308,8 @@ final class CommandStore {
     }
 
     /// The commands matching `q` over `slices` five-minute slices from
-    /// `start`, and the ones among them that ran long enough to draw as a
-    /// line: what the chart above the list shows.
+    /// `start`, and the longest finished one in each: what the chart above
+    /// the list shows.
     ///
     /// `q.since` and `q.limit` are the list's and play no part here; the
     /// window is the chart's own.
@@ -318,8 +318,7 @@ final class CommandStore {
         from start: Date,
         slices: Int,
         slice: TimeInterval = CommandTimeline.slice,
-        minimumSpan: TimeInterval = CommandTimeline.minimumSpan,
-        spanLimit: Int = 150
+        shortest: TimeInterval = CommandTimeline.shortest
     ) -> CommandTimeline {
         var q = q
         q.since = nil
@@ -350,27 +349,30 @@ final class CommandStore {
 
         // How long a command ran is known once its result is in. A command
         // sent to the background has an end that is only when it was sent
-        // there, and one still waiting has none, so neither is drawn. The
-        // lower bound on `started` keeps this on the index: a command that
-        // began a week before the window and ran into it is not worth a scan.
+        // there, and one still waiting has none, so neither counts here. With
+        // a single MAX() in the statement, SQLite takes the other columns
+        // from the row that holds it.
         prepare("""
-            SELECT call, started, ended, outcome, command
+            SELECT CAST((started - \(from)) / \(slice) AS INTEGER) AS slot, MAX(ended - started),
+                   call, started, ended, outcome, command
             FROM commands \(window) ended IS NOT NULL
               AND outcome != \(CommandRecord.Outcome.background.rawValue)
-              AND ended - started >= \(minimumSpan)
-              AND started >= \(from - 7 * 86_400) AND started < \(to) AND ended > \(from)
-            ORDER BY ended - started DESC LIMIT \(max(0, spanLimit))
+              AND ended - started >= \(shortest)
+              AND started >= \(from) AND started < \(to)
+            GROUP BY slot
             """) { statement in
             bind(filter, to: statement)
             while sqlite3_step(statement) == SQLITE_ROW {
-                guard let call = text(statement, 0), let command = text(statement, 4) else { continue }
-                timeline.spans.append(CommandTimeline.Span(
+                let slot = Int(sqlite3_column_int64(statement, 0))
+                guard timeline.longest.indices.contains(slot),
+                      let call = text(statement, 2), let command = text(statement, 6) else { continue }
+                timeline.longest[slot] = CommandTimeline.Run(
                     call: call,
-                    started: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
-                    ended: Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)),
-                    outcome: CommandRecord.Outcome(rawValue: Int(sqlite3_column_int(statement, 3))) ?? .unknown,
+                    started: Date(timeIntervalSince1970: sqlite3_column_double(statement, 3)),
+                    ended: Date(timeIntervalSince1970: sqlite3_column_double(statement, 4)),
+                    outcome: CommandRecord.Outcome(rawValue: Int(sqlite3_column_int(statement, 5))) ?? .unknown,
                     command: command
-                ))
+                )
             }
         }
         return timeline
